@@ -44,9 +44,11 @@ pub mod config;
 mod discovery;
 mod expand;
 mod generate_sequence;
+mod managed;
 mod naming;
 mod replay;
 mod request;
+mod yaml;
 
 #[doc(hidden)]
 pub use generate_sequence::GenerateSequenceSchemaTransformProvider;
@@ -123,6 +125,17 @@ pub trait SchemaTransformProvider: Send + Sync + 'static {
     /// Expected tags for output PCollections (e.g. `["output"]`).
     fn output_tags(&self) -> Vec<String> {
         vec!["output".to_string()]
+    }
+
+    /// Other transform identifiers, such as Java SchemaTransform URNs, that this provider
+    /// serves for `beam:transform:managed:v1` requests. Other requests do not use them.
+    fn managed_identifiers(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Key renames for the YAML config of a Managed request, as `(managed key, config key)`.
+    fn managed_key_aliases(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
     }
 
     /// Expands the transform into the given pipeline using the validated configuration row.

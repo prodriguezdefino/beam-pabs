@@ -642,7 +642,7 @@ async fn discover_lists_registered_providers() {
     assert_eq!(failing.description, "always fails");
     assert_eq!(failing.input_pcollection_names, vec!["input".to_string()]);
     assert_eq!(failing.output_pcollection_names, vec!["output".to_string()]);
-    assert_eq!(resp.schema_transform_configs.len(), 5);
+    assert_eq!(resp.schema_transform_configs.len(), 8);
 }
 
 // ---------------------------------------------------------------------------

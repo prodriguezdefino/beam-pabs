@@ -33,7 +33,9 @@ use beam_model::expansion::{
 };
 use beam_model::pipeline as proto;
 
-use crate::{ExpansionServiceServer, SchemaTransformRegistration, naming, replay, request};
+use crate::{
+    ExpansionServiceServer, SchemaTransformRegistration, managed, naming, replay, request,
+};
 
 #[async_trait]
 impl ExpansionServiceGrpc for ExpansionServiceServer {
@@ -54,6 +56,7 @@ impl ExpansionServiceGrpc for ExpansionServiceServer {
                 };
                 (id, config)
             })
+            .chain(std::iter::once(managed::discovery_entry()))
             .collect();
 
         Ok(Response::new(DiscoverSchemaTransformResponse {
@@ -76,7 +79,7 @@ impl ExpansionServiceGrpc for ExpansionServiceServer {
             }));
         };
 
-        let Some(spec) = &transform_proto.spec else {
+        let Some(spec) = transform_proto.spec.clone() else {
             return Ok(Response::new(ExpansionResponse {
                 components: None,
                 transform: None,
@@ -85,14 +88,26 @@ impl ExpansionServiceGrpc for ExpansionServiceServer {
             }));
         };
 
-        let (provider, config_row) = match request::resolve_request(spec) {
-            Ok(resolved) => resolved,
-            Err(error) => {
+        let request::Resolved {
+            provider,
+            config: config_row,
+            annotations,
+        } = match tokio::task::spawn_blocking(move || request::resolve_request(&spec)).await {
+            Ok(Ok(resolved)) => resolved,
+            Ok(Err(error)) => {
                 return Ok(Response::new(ExpansionResponse {
                     components: None,
                     transform: None,
                     requirements: Vec::new(),
                     error,
+                }));
+            }
+            Err(error) => {
+                return Ok(Response::new(ExpansionResponse {
+                    components: None,
+                    transform: None,
+                    requirements: Vec::new(),
+                    error: format!("Request resolution task failed: {error}"),
                 }));
             }
         };
@@ -313,6 +328,7 @@ impl ExpansionServiceGrpc for ExpansionServiceServer {
         };
 
         let mut expanded_transform = transform_proto.clone();
+        expanded_transform.annotations.extend(annotations);
         expanded_transform.subtransforms = root_ids.iter().map(|id| prefix_transform(id)).collect();
         // Replace any placeholder outputs from the request with the outputs that the provider
         // built.
