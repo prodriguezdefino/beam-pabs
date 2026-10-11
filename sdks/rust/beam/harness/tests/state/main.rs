@@ -22,6 +22,7 @@ mod common;
 mod protocol_specs;
 mod state_mock;
 
+mod multi_window_timer_test;
 mod side_input_protocol_test;
 mod state_cache_test;
 mod state_channel_test;
