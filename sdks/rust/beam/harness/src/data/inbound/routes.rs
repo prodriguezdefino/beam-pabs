@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::mem;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
@@ -36,32 +36,37 @@ use super::{Chunks, INBOUND_QUEUE_CHUNKS};
 /// Where a queued chunk has its room.
 #[derive(Clone, Copy)]
 enum Room {
-    /// In the queue's own [`INBOUND_QUEUE_CHUNKS`].
-    Own,
-    /// In the stream's limit, shared by all queues.
-    Shared,
+    /// In the queue's own [`INBOUND_QUEUE_CHUNKS`], with its payload byte length.
+    Own(usize),
+    /// In the stream's limit, shared by all queues, with its payload byte length.
+    Shared(usize),
 }
 
 /// A chunk in a queue, with where it has its room.
 type Held<T> = (Option<T>, Room);
 
 /// The room of one queue. The sender and the receiver of the queue share it, so a chunk
-/// in the queue's own room touches no state of other queues.
+/// in the queue's own room touches no state of other queues beyond the stream byte budget.
 struct QueueRoom {
     own: AtomicUsize,
+    /// Whether the instruction took the receiver. A registered queue drains as its bundle
+    /// reads, so it gets a smaller starvation cap than an unregistered one.
+    registered: AtomicBool,
     limit: Arc<InboundLimit>,
 }
 
 impl QueueRoom {
-    fn new(limit: &Arc<InboundLimit>) -> Arc<Self> {
+    fn new(limit: &Arc<InboundLimit>, registered: bool) -> Arc<Self> {
         Arc::new(Self {
             own: AtomicUsize::new(0),
+            registered: AtomicBool::new(registered),
             limit: Arc::clone(limit),
         })
     }
 
-    /// Room for one chunk if there is some now: first the queue's own, then the limit's.
-    fn take(&self) -> Option<Room> {
+    /// Room for one chunk of `bytes` payload bytes if there is some now: first the queue's
+    /// own, then the limit's. Both respect the stream byte budget.
+    fn take(&self, bytes: usize) -> Option<Room> {
         let own = self
             .own
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
@@ -69,9 +74,13 @@ impl QueueRoom {
             })
             .is_ok();
         if own {
-            Some(Room::Own)
-        } else if self.limit.try_hold() {
-            Some(Room::Shared)
+            if self.limit.try_hold_bytes(bytes) {
+                return Some(Room::Own(bytes));
+            }
+            self.own.fetch_sub(1, Ordering::SeqCst);
+            None
+        } else if self.limit.try_hold(bytes) {
+            Some(Room::Shared(bytes))
         } else {
             None
         }
@@ -79,11 +88,11 @@ impl QueueRoom {
 
     fn give_back(&self, room: Room) {
         match room {
-            Room::Own => {
+            Room::Own(bytes) => {
                 self.own.fetch_sub(1, Ordering::SeqCst);
-                self.limit.wake();
+                self.limit.release_bytes(bytes);
             }
-            Room::Shared => self.limit.release(),
+            Room::Shared(bytes) => self.limit.release(bytes),
         }
     }
 }
@@ -97,6 +106,15 @@ pub struct InboundReceiver<T> {
 impl<T> InboundReceiver<T> {
     /// The next chunk. `None` once the queue is closed and empty.
     pub async fn recv(&mut self) -> Option<Option<T>> {
+        match self.queue.try_recv() {
+            Ok((chunk, room)) => {
+                self.room.give_back(room);
+                return Some(chunk);
+            }
+            Err(TryRecvError::Disconnected) => return None,
+            Err(TryRecvError::Empty) => {}
+        }
+        let _waiting = self.room.limit.receiver_waiting();
         let (chunk, room) = self.queue.recv().await?;
         self.room.give_back(room);
         Some(chunk)
@@ -118,7 +136,7 @@ impl<T> InboundReceiver<T> {
     fn closed(limit: &Arc<InboundLimit>) -> Self {
         Self {
             queue: mpsc::unbounded_channel().1,
-            room: QueueRoom::new(limit),
+            room: QueueRoom::new(limit, true),
         }
     }
 }
@@ -182,7 +200,7 @@ impl<T> Routes<T> {
         limit: &Arc<InboundLimit>,
     ) -> Option<InboundReceiver<T>> {
         let (queue, receiver) = mpsc::unbounded_channel();
-        let room = QueueRoom::new(limit);
+        let room = QueueRoom::new(limit, !waiting);
         let receiver = InboundReceiver {
             queue: receiver,
             room: Arc::clone(&room),
@@ -233,6 +251,7 @@ impl<T> Routes<T> {
         limit: &Arc<InboundLimit>,
     ) -> InboundReceiver<T> {
         let early = self.routes.get_mut(id).and_then(|route| {
+            route.room.registered.store(true, Ordering::SeqCst);
             match mem::replace(&mut route.registration, Registration::Registered) {
                 Registration::Waiting { receiver, .. } => Some(receiver),
                 Registration::Registered => None,
@@ -324,14 +343,14 @@ impl<T> Batch<T> {
             room,
             chunks,
         } = self;
-        for chunk in chunks {
+        for (chunk, bytes) in chunks {
             if queue.is_closed() {
                 return;
             }
-            let taken = match room.take() {
+            let taken = match room.take(bytes) {
                 Some(taken) => taken,
                 // Boxed, so the future of each message stays small when there is room.
-                None => match Box::pin(wait_or_close(&queue, &room, &stalled)).await {
+                None => match Box::pin(wait_or_close(&queue, &room, bytes, &stalled)).await {
                     Some(taken) => taken,
                     None => return,
                 },
@@ -344,14 +363,20 @@ impl<T> Batch<T> {
     }
 }
 
-/// Waits for room for one chunk in `room`. `None` if the queue closes first.
+/// Waits for room for one chunk of `bytes` payload bytes in `room`. `None` if the queue
+/// closes first.
 async fn wait_or_close<T>(
     queue: &mpsc::UnboundedSender<Held<T>>,
     room: &QueueRoom,
+    bytes: usize,
     stalled: &impl Fn(),
 ) -> Option<Room> {
     tokio::select! {
-        taken = room.limit.wait_reporting(|| room.take(), stalled) => Some(taken),
+        taken = room.limit.wait_reporting(
+            || room.take(bytes),
+            || room.registered.load(Ordering::SeqCst),
+            stalled,
+        ) => Some(taken),
         () = queue.closed() => None,
     }
 }
