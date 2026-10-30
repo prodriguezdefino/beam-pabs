@@ -17,9 +17,9 @@
  * under the License.
  */
 
-//! Moves a cursor past encoded row field values without decoding them.
+//! Wire primitives of encoded row field values.
 
-use std::io::{self, Error as IoError, ErrorKind};
+use std::io;
 use std::sync::Arc;
 
 use super::RowCoder;
@@ -38,9 +38,7 @@ pub(crate) enum FieldWire<'a> {
     Row(&'a Arc<Schema>),
 }
 
-/// Maps `field_type` to the wire primitive that encodes its value. Both [`skip_field_value`]
-/// and [`SkipPlan`](crate::coders::SkipPlan) use this mapping so row wire rules stay in one
-/// place.
+/// Maps `field_type` to the wire primitive that encodes its value.
 pub(crate) fn field_wire(field_type: &FieldType) -> FieldWire<'_> {
     match &field_type.type_info {
         TypeInfo::Atomic(atomic) => match atomic {
@@ -68,63 +66,47 @@ pub(crate) fn field_wire(field_type: &FieldType) -> FieldWire<'_> {
     }
 }
 
-/// Moves `cursor` past one value of `field_type`. This is the inverse of the length that
-/// [`encode_field_value`](super::encode::encode_field_value) writes.
+/// Moves `cursor` past one value of `field_type`, with no allocation. This is the inverse of
+/// the length that [`encode_field_value`](super::encode::encode_field_value) writes.
 pub(crate) fn skip_field_value(field_type: &FieldType, cursor: &mut &[u8]) -> io::Result<()> {
     match field_wire(field_type) {
-        FieldWire::Fixed(len) => skip_bytes(cursor, len),
+        FieldWire::Fixed(len) => take_bytes(cursor, len).map(|_| ()),
         FieldWire::VarInt => VarIntCoder::decode_varint(cursor).map(|_| ()),
         FieldWire::LengthPrefixed => skip_length_prefixed(cursor),
         FieldWire::Decimal => {
             VarIntCoder::decode_varint(cursor)?;
             skip_length_prefixed(cursor)
         }
-        FieldWire::Iterable(elem_type) => {
-            skip_iterable_elements(cursor, |c| skip_container_element(elem_type, c))
+        FieldWire::Iterable(elem) => {
+            skip_iterable_elements(cursor, |cursor| skip_container_element(elem, cursor))
         }
-        FieldWire::Map(k_type, v_type) => {
-            let count = read_element_count(cursor)?;
+        FieldWire::Map(key, value) => {
+            let count = read_be_i32(cursor)?;
+            let count = usize::try_from(count)
+                .map_err(|_| invalid_data(format!("Negative element count: {count}")))?;
             (0..count).try_for_each(|_| {
-                skip_field_value(k_type, cursor)?;
-                skip_container_element(v_type, cursor)
+                skip_field_value(key, cursor)?;
+                skip_container_element(value, cursor)
             })
         }
-        FieldWire::Row(inner_schema) => RowCoder::skip_row(inner_schema, cursor),
+        FieldWire::Row(schema) => RowCoder::skip_row(schema, cursor),
     }
 }
 
-/// Moves `cursor` past one element of an array, iterable or map. A nullable element has a
-/// presence byte first: see
-/// [`encode_container_element`](super::encode::encode_container_element).
-fn skip_container_element(elem_type: &FieldType, cursor: &mut &[u8]) -> io::Result<()> {
-    if elem_type.nullable {
+/// Skips an array, iterable or map value element. A nullable element has a presence byte:
+/// 0 is absent, 1 is present, any other byte is invalid data.
+fn skip_container_element(elem: &FieldType, cursor: &mut &[u8]) -> io::Result<()> {
+    if elem.nullable {
         match read_array::<1>(cursor)? {
             [0] => Ok(()),
-            [1] => skip_field_value(elem_type, cursor),
-            [b] => Err(IoError::new(
-                ErrorKind::InvalidData,
-                format!("Invalid nullable presence byte: {b}"),
-            )),
+            [1] => skip_field_value(elem, cursor),
+            [b] => Err(invalid_data(format!("Invalid nullable presence byte: {b}"))),
         }
     } else {
-        skip_field_value(elem_type, cursor)
+        skip_field_value(elem, cursor)
     }
 }
 
-/// Moves `cursor` forward by `len` bytes, or fails with `UnexpectedEof` if fewer remain.
-fn skip_bytes(cursor: &mut &[u8], len: usize) -> io::Result<()> {
-    take_bytes(cursor, len)
-        .map(|_| ())
-        .map_err(|_| IoError::new(ErrorKind::UnexpectedEof, "the row ends before its field"))
-}
-
-/// Reads the 32-bit big-endian element count of an array or map.
-fn read_element_count(cursor: &mut &[u8]) -> io::Result<usize> {
-    let count = read_be_i32(cursor)?;
-    usize::try_from(count).map_err(|_| {
-        IoError::new(
-            ErrorKind::InvalidData,
-            format!("Negative element count: {count}"),
-        )
-    })
+fn invalid_data(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
 }
