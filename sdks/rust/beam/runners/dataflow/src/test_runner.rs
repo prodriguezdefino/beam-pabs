@@ -39,7 +39,9 @@ use beam_testing::passert::{
 use tracing::{info, warn};
 
 use crate::client::{DataflowApiClient, JobState};
-use crate::runner::{DataflowRunner, DataflowRunnerError, JobPoller, SubmittedJob, fetch_metrics};
+use crate::runner::{
+    DataflowRunner, DataflowRunnerError, JobPoller, Launch, SubmittedJob, fetch_metrics,
+};
 
 /// How long a streaming test job may run before its assertions must be decided. Covers
 /// worker start-up, which on Dataflow alone takes several minutes.
@@ -111,11 +113,15 @@ impl PipelineRunner for TestDataflowRunner {
             return Ok(result);
         }
 
-        let (job, client) = self
+        let (job, client) = match self
             .runner
-            .prepare_and_submit(pipeline)
+            .configure_and_launch(pipeline)
             .await
-            .map_err(RunnerError::execution)?;
+            .map_err(RunnerError::execution)?
+        {
+            Launch::Offline(result) => return Ok(*result),
+            Launch::Submitted(job, client) => (job, client),
+        };
 
         let expected_assertions = assertion_names(pipeline);
         self.wait_for_streaming_test(&*client, &job, &expected_assertions)
