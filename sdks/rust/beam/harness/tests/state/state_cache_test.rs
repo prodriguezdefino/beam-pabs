@@ -26,7 +26,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use prost::Message;
 
-use beam::internals::SideInputReader;
+use beam::internals::{SideInputReader, StateBag};
 use beam::pipeline::URN_PAR_DO;
 use beam_harness::state::{StateCache, StateClients};
 use beam_harness::user_state::{BundleUserState, UserStateCache};
@@ -489,4 +489,38 @@ fn side_input_pages_are_shared_while_the_token_stays() {
         assert_eq!(read("inst_3", b"token_b"), [[1], [2]]);
         assert_eq!(server.backend.take_calls(), [Call::get(key)]);
     });
+}
+
+/// A full cache admits the cells of a new cache token, so they hit at once, also when the
+/// cells of the old token were read many times.
+#[test]
+fn a_full_cache_admits_the_cells_of_a_new_token() {
+    const OLD_CELLS: u8 = 200;
+    const NEW_CELLS: u8 = 50;
+    let cache = StateCache::new(64 << 10);
+    let bag = || {
+        StateBag::from_packed(Bytes::from(vec![7u8; 64]), Box::new([0..32, 32..64]))
+            .expect("valid bag")
+    };
+    let insert = |token: &'static [u8], key: u8| {
+        cache.insert_bag(Bytes::from_static(token), "t", "bag", b"w", &[key], bag());
+    };
+
+    // Fill the cache under token A, and read each cell of A many times.
+    (0..OLD_CELLS).for_each(|key| insert(b"token_a", key));
+    for _ in 0..5 {
+        (0..OLD_CELLS).for_each(|key| {
+            cache.get_bag(b"token_a", "t", "bag", b"w", &[key]);
+        });
+    }
+    assert!(cache.stats().evictions > 0, "token A fills the cache");
+
+    (0..NEW_CELLS).for_each(|key| insert(b"token_b", key));
+    // `stats` applies the pending admissions and evictions.
+    let before = cache.stats();
+    (0..NEW_CELLS).for_each(|key| {
+        let found = cache.get_bag(b"token_b", "t", "bag", b"w", &[key]);
+        assert!(found.is_some(), "cell {key} of token B is in the cache");
+    });
+    assert_eq!(cache.stats().hits - before.hits, u64::from(NEW_CELLS));
 }
