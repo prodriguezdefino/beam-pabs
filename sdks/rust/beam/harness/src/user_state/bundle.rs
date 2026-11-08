@@ -42,11 +42,11 @@
 //! # Runner conformance
 //!
 //! Behavior across bundles depends on how the runner implements the Fn API state
-//! protocol. Dataflow persists and isolates all cross-bundle mutations. Prism keeps a
-//! removed map key as an empty entry, so later bundles still see the key in `keys()`.
+//! protocol.
 //!
-//! The ValidatesRunner tests `map_and_set_state_clear`, `map_and_set_state_remove` and
-//! `multimap_state_clear_remove` in `runner-tests` check these mutations across bundles.
+//! The ValidatesRunner tests `map_and_set_state_clear`, `map_and_set_state_remove`,
+//! `multimap_state_clear_remove` and `multimap_state_empty_after_remove` in `runner-tests`
+//! check these mutations across bundles.
 //!
 
 use std::sync::{Arc, Mutex};
