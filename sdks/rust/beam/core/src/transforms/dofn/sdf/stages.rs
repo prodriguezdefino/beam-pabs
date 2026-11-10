@@ -151,7 +151,7 @@ impl<S: SplittableDoFn> BundleHandler for SdfPairWithRestrictionHandler<S> {
 
 /// Expanded `SPLIT_AND_SIZE_RESTRICTIONS` step: `KV(element, restriction)` ->
 /// `KV(KV(element, restriction), size: f64)`.
-pub struct SdfSplitAndSizeHandler<S: SplittableDoFn> {
+pub(crate) struct SdfSplitAndSizeHandler<S: SplittableDoFn> {
     pub func: S,
     field_map: FieldMapCache<(Element<S>, WithWatermarkState<S>)>,
 }
@@ -331,7 +331,7 @@ impl<S: SplittableDoFn> BundleHandler for SdfProcessSizedElementsHandler<S> {
 
 /// Expanded `TRUNCATE_SIZED_RESTRICTIONS` step: `KV(KV(element, restriction), size: f64)` in
 /// and out. Emits nothing if the restriction is dropped.
-pub struct SdfTruncateSizedRestrictionsHandler<S: SplittableDoFn> {
+pub(crate) struct SdfTruncateSizedRestrictionsHandler<S: SplittableDoFn> {
     pub func: S,
     field_map: FieldMapCache<SizedRestriction<S>>,
 }
