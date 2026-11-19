@@ -273,6 +273,7 @@ impl<T: DefaultCoder> DefaultCoder for BeamIterable<T> {
                     schema: schema.as_ref(),
                     field_map: field_map.as_ref(),
                     state_reader: suffix_state_reader.as_ref(),
+                    whole_element: false,
                 };
                 T::decode_in_context(r, Context::Nested, &elem_cx)
             }),

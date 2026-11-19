@@ -20,6 +20,7 @@
 //! Core traits and context definitions for Beam coders.
 
 use std::fmt;
+use std::marker::PhantomData;
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -67,12 +68,15 @@ pub enum FieldMap {
 /// Optional schema, field map and state stream reader passed during decoding.
 #[derive(Clone, Copy, Default)]
 pub struct DecodeContext<'a> {
-    /// Writer schema for schema-aware types such as `Row`.
+    /// Writer schema for schema-aware types such as [`Row`](crate::schema::Row).
     pub schema: Option<&'a Arc<crate::schema::Schema>>,
     /// Pre-resolved [`FieldMap`] from [`DefaultCoder::resolve_field_map`] for `schema`.
     pub field_map: Option<&'a FieldMap>,
     /// Runner state stream reader for state-backed iterables.
     pub state_reader: Option<&'a Arc<dyn super::iterable::StateStreamReader>>,
+    /// True when the remaining bytes of the reader belong to this single element (no trailing
+    /// sibling follows). Used by [`RowElement`](crate::schema::RowElement) to keep raw bytes.
+    pub(crate) whole_element: bool,
 }
 
 impl<'a> DecodeContext<'a> {
@@ -82,6 +86,7 @@ impl<'a> DecodeContext<'a> {
             schema: None,
             field_map: None,
             state_reader: None,
+            whole_element: false,
         }
     }
 
@@ -106,9 +111,19 @@ impl<'a> DecodeContext<'a> {
         self
     }
 
-    /// Returns a copy for decoding a non-trailing component.
-    pub(crate) const fn nested(self) -> Self {
+    /// Returns a copy with `whole_element` cleared for decoding a non-trailing component.
+    pub(crate) const fn nested(mut self) -> Self {
+        self.whole_element = false;
         self
+    }
+
+    /// Decodes one element from a complete element slice.
+    pub(crate) fn decode_bytes<T: DefaultCoder>(&self, mut bytes: &[u8]) -> Result<T, CoderError> {
+        let cx = Self {
+            whole_element: true,
+            ..*self
+        };
+        T::decode_in_context(&mut bytes, Context::Nested, &cx)
     }
 }
 
@@ -119,6 +134,94 @@ impl fmt::Debug for DecodeContext<'_> {
             .field("field_map", &self.field_map)
             .field("has_state_reader", &self.state_reader.is_some())
             .finish()
+    }
+}
+
+/// Keeps the [`FieldMap`] of type `T` for the last writer schema. A hit costs one pointer
+/// compare, so call [`get`](Self::get) for each element.
+#[derive(Debug)]
+pub struct FieldMapCache<T> {
+    resolved: Option<(Arc<crate::schema::Schema>, Option<FieldMap>)>,
+    _marker: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for FieldMapCache<T> {
+    fn clone(&self) -> Self {
+        Self {
+            resolved: self.resolved.clone(),
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<T> Default for FieldMapCache<T> {
+    fn default() -> Self {
+        Self {
+            resolved: None,
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<T> FieldMapCache<T> {
+    /// Creates an empty field map cache for `T`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl<T: DefaultCoder> FieldMapCache<T> {
+    /// Returns [`DefaultCoder::resolve_field_map`] of `T` for `schema`. Resolves again only
+    /// when `schema` is a different `Arc`. Returns `Ok(None)` when `schema` is `None` or `T`
+    /// has no field map.
+    pub fn get(
+        &mut self,
+        schema: Option<&Arc<crate::schema::Schema>>,
+    ) -> Result<Option<&FieldMap>, crate::schema::SchemaError> {
+        let Some(schema) = schema else {
+            return Ok(None);
+        };
+        let resolved = match self.resolved.take() {
+            Some((cached, map)) if Arc::ptr_eq(&cached, schema) => (cached, map),
+            Some(_) | None => (Arc::clone(schema), T::resolve_field_map(schema)?),
+        };
+        Ok(self.resolved.insert(resolved).1.as_ref())
+    }
+
+    /// Decodes one element of `T` from `bytes` with the field map for `schema`.
+    pub fn decode(
+        &mut self,
+        bytes: &[u8],
+        schema: Option<&Arc<crate::schema::Schema>>,
+        state_reader: Option<&Arc<dyn super::iterable::StateStreamReader>>,
+    ) -> Result<T, CoderError> {
+        let map = self.get(schema)?;
+        let cx = DecodeContext {
+            schema,
+            field_map: map,
+            state_reader,
+            whole_element: true,
+        };
+        cx.decode_bytes(bytes)
+    }
+
+    /// Converts `element` to `T`. A [`Row`](crate::schema::Row) maps by its own schema.
+    /// Encoded bytes decode with `schema`, the schema that wrote them.
+    pub fn from_row_element(
+        &mut self,
+        element: crate::schema::RowElement,
+        schema: Option<&Arc<crate::schema::Schema>>,
+    ) -> Result<T, CoderError>
+    where
+        T: crate::schema::BeamRow,
+    {
+        match element {
+            crate::schema::RowElement::Row(row) => match self.get(Some(row.schema()))? {
+                Some(FieldMap::ByName(indices)) => Ok(T::from_row_mapped(&row, indices)?),
+                Some(FieldMap::Same) | None => Ok(T::from_row(&row)?),
+            },
+            crate::schema::RowElement::Encoded(bytes) => self.decode(&bytes, schema, None),
+        }
     }
 }
 
