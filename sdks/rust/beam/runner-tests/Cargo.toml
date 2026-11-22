@@ -72,6 +72,8 @@ tracing = { workspace = true }
 beam_harness = { workspace = true }
 beam_model = { workspace = true }
 tonic = { workspace = true }
+tonic-prost = { workspace = true }
+tokio-stream = { workspace = true }
 
 [lints]
 workspace = true
