@@ -18,9 +18,9 @@
  */
 
 //! Fast tests of the Google Cloud BigQuery connectors with no service and no runtime: table
-//! specs, schemas, pipeline shapes, the pure parts of the Storage Read connector and the
-//! cross-language transforms (`xlang`). `bigquery_service` holds the tests against
-//! in-process fakes.
+//! specs, schemas, options, pipeline shapes, the pure parts of the Storage Read and Storage
+//! Write connectors and the cross-language transforms (`xlang`). `bigquery_service` holds
+//! the tests against in-process fakes.
 
 mod schema;
 mod table;
@@ -29,5 +29,16 @@ mod xlang;
 mod read {
     mod construction;
     mod failures;
+    mod options;
     mod restriction;
+}
+
+mod write {
+    mod buffer;
+    mod buffered;
+    mod construction;
+    mod encode;
+    mod options;
+    mod projection;
+    mod schema;
 }

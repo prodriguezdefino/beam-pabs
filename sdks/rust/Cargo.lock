@@ -380,7 +380,6 @@ dependencies = [
  "apache-beam-io-managed",
  "apache-beam-model",
  "apache-beam-test-utils",
- "arrow-ipc",
  "base64 0.22.1",
  "bytes",
  "chrono",
