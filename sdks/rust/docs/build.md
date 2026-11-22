@@ -83,6 +83,8 @@ The code-quality tasks below always use the image. The Linux binary tasks use it
 
 The `prism` task takes `-Pdocker`. With it, the workers run in the SDK base image with `--environment_type=DOCKER`, and the task builds the Linux worker binary first. Without it, the workers run in the launching process with `--environment_type=LOOPBACK`.
 
+The Linux binary tasks split the debug info of each binary. `build/linux_<arch>/<bin>` keeps its symbol table and a build ID, and the line tables go to `build/linux_<arch>/<bin>.debug`. Only the binary goes to the runner or into an image. A runner copies the binary into the container, and the page cache of that copy counts as container memory, so a smaller binary uses less memory. To keep the line tables in the binary, for example for development runs, set `-PworkerDebugInfo=embedded`.
+
 ## Incremental builds
 
 These tasks write a stamp file: `buildWorkspace`, `fmtCheck`, `clippy`, `pythonScriptsTest`, `compileWorkspaceTests`, `testWorkspaceDoctests` and each `test_<pkg>`. When their inputs did not change, they report `UP-TO-DATE` (or `FROM-CACHE`). The inputs are the sources of the crate and of the crates that it uses, `Cargo.toml`, `Cargo.lock`, the model protos and the SDK version. `fmt` always runs cargo.
@@ -109,7 +111,7 @@ The reports are in `build/reports/coverage/<pkg|workspace>/`: `summary.txt`, `lc
 
 ## Code quality
 
-[RustQualityTasks.groovy](../../../buildSrc/src/main/groovy/org/apache/beam/gradle/rust/RustQualityTasks.groovy) defines the code-quality tasks. Their scripts are in [scripts/quality/](../scripts/quality/README.md). All these tasks run in the `beam_rust_builder` container. They are in the `Verification` task group.
+[RustQualityTasks.groovy](../../../buildSrc/src/main/groovy/org/apache/beam/gradle/rust/workspace/RustQualityTasks.groovy) defines the code-quality tasks. Their scripts are in [scripts/quality/](../scripts/quality/README.md). All these tasks run in the `beam_rust_builder` container. They are in the `Verification` task group.
 
 ### Test quality (per-test coverage, mutation testing)
 
