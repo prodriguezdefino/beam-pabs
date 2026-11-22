@@ -17,10 +17,17 @@
  * under the License.
  */
 
-//! Integration and cross-language tests for Google Cloud BigQuery.
+//! Fast tests of the Google Cloud BigQuery connectors with no service and no runtime: table
+//! specs, schemas, pipeline shapes, the pure parts of the Storage Read connector and the
+//! cross-language transforms (`xlang`). `bigquery_service` holds the tests against
+//! in-process fakes.
 
-mod builders;
-mod fixtures;
-mod pipeline;
-mod read;
-mod write;
+mod schema;
+mod table;
+mod xlang;
+
+mod read {
+    mod construction;
+    mod failures;
+    mod restriction;
+}
