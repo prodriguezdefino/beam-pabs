@@ -19,12 +19,15 @@
 
 //! Tests for Google Cloud Bigtable: element schemas, key arithmetic, target routing headers
 //! (Tables, Materialized Views, Authorized Views, Data Boost), server-side bitmask `RowFilter`
-//! builders, read unit tests, and the cross-language transforms.
+//! builders, read/write unit tests, pipeline construction, and the cross-language
+//! transforms. The mock gRPC tests are in `tests/bigtable_service`.
 
+mod construction;
 mod filter;
 mod key_and_target;
-mod live;
 mod read_units;
 mod retry;
 mod schema;
+mod write_decode;
+mod write_units;
 mod xlang;
