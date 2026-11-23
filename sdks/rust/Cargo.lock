@@ -538,6 +538,7 @@ dependencies = [
  "apache-beam-test-utils",
  "async-trait",
  "bytes",
+ "criterion",
  "foldhash 0.2.0",
  "futures",
  "google-cloud-auth",
