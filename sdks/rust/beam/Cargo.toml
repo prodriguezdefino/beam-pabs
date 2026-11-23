@@ -69,7 +69,7 @@ proto = ["dep:beam_io_proto"]
 kafka = ["dep:beam_io_kafka", "avro", "json", "proto"]
 # The native Iceberg write, in `beam::io::iceberg`. Off by default: it pulls in the `iceberg`
 # crates.
-iceberg = ["dep:beam_io_iceberg"]
+iceberg = ["dep:beam_io_iceberg", "beam_core/destination-cache"]
 # Managed I/O (Iceberg, Kafka, BigQuery, JDBC, Delta Lake) through the Java expansion
 # service.
 managed = ["dep:beam_io_managed", "external"]
