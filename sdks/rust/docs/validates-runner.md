@@ -143,6 +143,10 @@ Run the suite tasks of [Gradle Tasks](#gradle-tasks) to get the results. Each ta
 | Dataflow | `multimap_state`, `multimap_state_clear_remove`, `multimap_state_empty_after_remove` | Streaming | Streaming Engine lists multimap keys that earlier bundles only appended to, but returns no values unless cleared first. |
 | Dataflow | `bundle_finalization_with_side_input` | Streaming | Streaming Engine sends `FinalizeBundle` only to stages that read a shuffled value stream, not to a stage after `GroupByKey`. |
 
+### Prism watermark estimates
+
+Prism sets the output watermark estimate of a stage from the residuals of the last finished bundle only. It ignores bundles that still run. A splittable `DoFn` must not report a watermark ahead of the outputs that other bundles of the stage still emit. For this reason, a bounded `GenerateSequence` reports no watermark. An unbounded rate-limited `GenerateSequence` that runs as several splits on Prism can still emit elements behind the watermark.
+
 ---
 
 ## Capabilities Covered
@@ -157,7 +161,7 @@ Run the suite tasks of [Gradle Tasks](#gradle-tasks) to get the results. Each ta
 | Side inputs | Singleton, iterable, multimap, and map views; keys and entries of keyed views (`MultimapKeysSideInput`); empty, nested, windowed, and triggered views; views read from closures, `DoFn`s, `StatefulDoFn`s, timers, `on_window_expiration`, and `SplittableDoFn`s |
 | State & timers | `ValueState`, `BagState`, `CombiningState`, `MapState`, `SetState`, `MultimapState`, `OrderedListState` (`read_range`, `clear_range`); event-time and processing-time timers and timer families, dynamic tags, looping timers, aligned relative timers (`with_align`), output-timestamp holds and `without_hold`, window-expiration and skew bound checks, `on_window_expiration` (with allowed lateness), `RequiresTimeSortedInput` |
 | Splittable `DoFn` | `GenerateSequence`, `PeriodicImpulse`, self-checkpointing, manual watermark estimators, side inputs across checkpoints, tagged outputs, lifecycle order |
-| Windowing & triggers | `GlobalWindows`, `FixedWindows`, `SlidingWindows`, `Sessions` merging, `OutputTime` policies, windowed `finish_bundle` output; `TestStream` trigger, pane, lateness, and timer tests in [`tests/transforms/test_stream_test.rs`](../beam/runner-tests/tests/transforms/test_stream_test.rs) (2 tests marked `#[ignore]` for Go Prism bug `apache/beam#41075`) |
+| Windowing & triggers | `GlobalWindows`, `FixedWindows`, `SlidingWindows`, `Sessions` merging, `OutputTime` policies, windowed `finish_bundle` output; `TestStream` trigger, pane, lateness, and timer tests in [`tests/transforms/test_stream_test.rs`](../beam/runner-tests/tests/transforms/test_stream_test.rs) (2 tests marked `#[ignore]` for Go Prism accumulating-mode bugs, `apache/beam#41443` and follow-ups; 3 other Prism bugs keep 1 ignored test each in `user_metrics_test.rs`, `group_into_batches_test.rs`, and `combine_test.rs`) |
 | Metrics & finalization | `passert` combinators, user counters, distributions, gauges, string sets, bounded tries (attempted vs committed), and bundle finalization callbacks |
 
 [sdk-parity.md](sdk-parity.md) lists the features that the SDK does not support, so the suite has no tests for them.
