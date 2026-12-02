@@ -33,6 +33,7 @@ doctest = false
 [dependencies]
 # Names apache-beam-core as beam to prevent name collisions with the Rust standard core.
 beam = { package = "apache-beam-core", path = "../core", version = "2.79.0-SNAPSHOT" }
+beam_io_file = { workspace = true }
 beam_model = { workspace = true }
 prost = { workspace = true }
 serde_json = { workspace = true }
