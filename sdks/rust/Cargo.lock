@@ -87,6 +87,7 @@ dependencies = [
  "apache-beam-io-file",
  "apache-beam-model",
  "apache-beam-runner-prism",
+ "apache-beam-testing",
 ]
 
 [[package]]
@@ -161,6 +162,7 @@ dependencies = [
  "apache-beam-core",
  "apache-beam-model",
  "apache-beam-test-utils",
+ "apache-beam-testing",
  "clap",
  "flate2",
  "foldhash 0.2.0",
@@ -171,6 +173,7 @@ dependencies = [
  "snap",
  "sync_wrapper",
  "thiserror",
+ "tokio",
  "tracing",
  "zstd",
 ]
