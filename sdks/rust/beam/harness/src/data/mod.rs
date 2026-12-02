@@ -47,6 +47,7 @@ pub use inbound::{
     DataChannelState, INBOUND_QUEUE_CHUNKS, InboundReceiver, UNREGISTERED_DATA_TIMEOUT, lock_state,
 };
 use inbound::{InboundLimit, deliver};
+use outbound::Senders;
 pub use outbound::{FlushLimits, OUTBOUND_FLUSH_BYTES, OUTBOUND_QUEUE_MESSAGES, Outbound};
 pub(crate) use registry::ReservedStreams;
 use registry::{ManagedStream, StreamRegistry};
@@ -505,6 +506,45 @@ impl DataManager {
             timer_families,
             self.flush,
         )
+    }
+
+    /// Opens one bundle's outbound data, routing each sink and timer family to its pre-indexed
+    /// endpoint stream. Sinks and timers that share an endpoint share one `Elements` batch.
+    pub(crate) fn outbound_routed<'a>(
+        &self,
+        data_stream_id: &str,
+        instruction_id: &str,
+        endpoints: &[Option<String>],
+        sinks: impl IntoIterator<Item = (&'a str, usize)>,
+        timers: impl IntoIterator<Item = (&'a str, &'a str, usize)>,
+    ) -> Result<Outbound, DataError> {
+        let senders = self.resolve_senders(data_stream_id, endpoints)?;
+        Ok(Outbound::with_senders(
+            senders,
+            Arc::clone(&self.inbound_limit),
+            instruction_id,
+            sinks,
+            timers,
+            self.flush,
+        ))
+    }
+
+    fn resolve_senders(
+        &self,
+        data_stream_id: &str,
+        endpoints: &[Option<String>],
+    ) -> Result<Senders, DataError> {
+        match endpoints {
+            [] => Ok(Senders::Empty),
+            [only] => Ok(Senders::One(
+                self.outbound_sender_for(data_stream_id, only.as_deref())?,
+            )),
+            many => many
+                .iter()
+                .map(|ep| self.outbound_sender_for(data_stream_id, ep.as_deref()))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Senders::Many),
+        }
     }
 
     /// The managed stream's channel if open, else the default channel when no connector owns

@@ -369,3 +369,21 @@ fn test_timer_transform_populates_proto_and_pipeline_requirements() {
         .any(|c| c.spec.as_ref().map(|s| s.urn.as_str()) == Some(URN_TIMER));
     assert!(has_timer_coder, "Pipeline coders must contain URN_TIMER");
 }
+
+#[test]
+fn test_timer_coder_encode_clear_matches_clear_record() {
+    let key_bytes = "key-1".to_string().encode().unwrap();
+    let set = TimerRecord::new_set(
+        key_bytes.clone(),
+        "tag-a",
+        Instant::from_millis(2_000),
+        Instant::from_millis(1_500),
+    );
+    let clear = TimerRecord::new_clear(key_bytes, "tag-a");
+
+    let mut encoded_clear = Vec::new();
+    TimerCoder::encode_clear(&set, &mut encoded_clear).unwrap();
+    let mut expected = Vec::new();
+    TimerCoder::encode(&clear, &mut expected).unwrap();
+    assert_eq!(encoded_clear, expected);
+}
