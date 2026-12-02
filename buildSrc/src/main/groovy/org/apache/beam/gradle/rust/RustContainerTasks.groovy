@@ -1,0 +1,364 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.beam.gradle.rust
+
+import groovy.transform.CompileStatic
+import java.util.regex.Matcher
+import java.util.regex.Pattern
+import org.gradle.api.Action
+import org.gradle.api.GradleException
+import org.gradle.api.Project
+import org.gradle.api.Task
+import org.gradle.api.file.CopySpec
+import org.gradle.api.tasks.Exec
+import org.gradle.internal.os.OperatingSystem
+import org.gradle.process.ExecResult
+import org.gradle.process.ExecSpec
+
+/** Container images and Linux worker compilation for the Rust SDK. */
+@CompileStatic
+class RustContainerTasks {
+  final RustConfig config
+  final RustSdkBuild build
+  final String rustBuilderImage
+  final String rustImageRoot
+
+  private RustContainerTasks(RustConfig config) {
+    this.config = config
+    this.build = config.build
+    Project project = build.project
+    rustBuilderImage = (project.findProperty('rustBuilderImage') ?: 'beam_rust_builder:latest').toString()
+    rustImageRoot = (project.rootProject.findProperty('docker-repository-root')
+        ?: BeamModuleExtras.dockerDefaultRepoRoot(project)).toString()
+  }
+
+  /** Registers the worker build and container image tasks. */
+  static RustContainerTasks register(RustConfig config) {
+    RustContainerTasks tasks = new RustContainerTasks(config)
+    tasks.registerAll()
+    return tasks
+  }
+
+  String rustImageName(String name, String root = rustImageRoot) {
+    Project project = build.project
+    String tag = (project.rootProject.findProperty('docker-tag') ?: build.versions.sdkVersion).toString()
+    return BeamModuleExtras.containerImageName(
+        project, "${BeamModuleExtras.dockerDefaultRepoPrefix(project)}rust_${name}", root, tag)
+  }
+
+  String defaultBaseImage() {
+    return rustImageName('sdk')
+  }
+
+  void ensureBuilderImage() {
+    Project project = build.project
+    ExecResult inspect = project.exec({ ExecSpec spec ->
+      spec.commandLine('docker', 'image', 'inspect', rustBuilderImage)
+      spec.ignoreExitValue = true
+      spec.standardOutput = new ByteArrayOutputStream()
+      spec.errorOutput = new ByteArrayOutputStream()
+    } as Action<ExecSpec>)
+    if (inspect.exitValue != 0) {
+      project.logger.lifecycle(
+          "Docker image '${rustBuilderImage}' not found locally. Building it from container/Dockerfile.builder...")
+      File containerDir = new File(build.rustDir, 'container')
+      project.exec({ ExecSpec spec ->
+        spec.commandLine('docker', 'build', '-t', rustBuilderImage, '-f',
+            new File(containerDir, 'Dockerfile.builder').absolutePath, containerDir.absolutePath)
+      } as Action<ExecSpec>)
+    }
+  }
+
+  void requireLocalImage(String image, String arch) {
+    ByteArrayOutputStream stdout = new ByteArrayOutputStream()
+    ExecResult inspect = build.project.exec({ ExecSpec spec ->
+      spec.commandLine('docker', 'image', 'inspect', '--format', '{{.Architecture}}', image)
+      spec.standardOutput = stdout
+      spec.errorOutput = new ByteArrayOutputStream()
+      spec.ignoreExitValue = true
+    } as Action<ExecSpec>)
+    String foundArch = stdout.toString('UTF-8').trim()
+    if (inspect.exitValue != 0 || foundArch != arch) {
+      throw new GradleException("${image} is not available locally for linux/${arch}" +
+          (foundArch ? " (found linux/${foundArch})" : '') + '. Build it with ' +
+          "./gradlew :sdks:rust:container:docker -Pcontainer-architecture-list=${arch}, " +
+          'or pass -PbaseImage=<image>.')
+    }
+  }
+
+  private static boolean forceBuilderRequested(Project project) {
+    Object prop = project.findProperty('useBuilder')
+    return prop != null && prop.toString() != 'false'
+  }
+
+  // cc-debian12 ships glibc 2.36; newer Linux hosts build inside beam_rust_builder.
+  private static boolean isHostGlibcCompatible(Project project) {
+    ByteArrayOutputStream stdout = new ByteArrayOutputStream()
+    ExecResult result = project.exec({ ExecSpec spec ->
+      spec.commandLine('getconf', 'GNU_LIBC_VERSION')
+      spec.ignoreExitValue = true
+      spec.standardOutput = stdout
+      spec.errorOutput = new ByteArrayOutputStream()
+    } as Action<ExecSpec>)
+    if (result.exitValue != 0) {
+      return false
+    }
+    Matcher match = Pattern.compile(/(\d+)\.(\d+)/).matcher(stdout.toString().trim())
+    if (!match.find()) {
+      return false
+    }
+    int major = Integer.parseInt(match.group(1))
+    int minor = Integer.parseInt(match.group(2))
+    return major < 2 || (major == 2 && minor <= 36)
+  }
+
+  /** Compiles {@code examples} into Linux worker binaries under {@code build/linux_<arch>/}. */
+  void compileWorkers(List<String> examples, String arch, String sdkVer) {
+    Project project = build.project
+    File outDir = build.buildFile("linux_${arch}")
+    outDir.mkdirs()
+
+    Map<String, String> rustTargets = [
+      amd64: 'x86_64-unknown-linux-gnu',
+      arm64: 'aarch64-unknown-linux-gnu',
+    ]
+    String rustTarget = rustTargets[arch] ?: 'x86_64-unknown-linux-gnu'
+    List<String> targetFlags = ['--workspace'] + examples.collectMany { String bin -> ['--bin', bin] }
+    boolean isHostLinux = OperatingSystem.current().isLinux()
+    boolean splitDebug = workerDebugInfo(project) == 'split'
+    examples.each { String bin -> project.delete(debugFileFor(new File(outDir, bin))) }
+
+    String cargoProfile = 'worker'
+    Map<String, String> defaultCpu = [amd64: 'x86-64-v2', arm64: 'generic']
+    String targetCpu = (project.findProperty('workerTargetCpu') ?: defaultCpu[arch] ?: 'generic').toString()
+    // gemm-f16 (from candle) needs +fp16, which generic aarch64 leaves off when RUSTFLAGS is set.
+    // A build ID lets profilers and debuggers find the split debug file of a binary.
+    String rustFlags = "-C target-cpu=${targetCpu} -C link-arg=-Wl,--build-id" +
+        (arch == 'arm64' ? ' -C target-feature=+fp16' : '')
+    Object jobsProp = project.findProperty('workerJobs')
+    List<String> jobFlags = jobsProp != null ? ['--jobs', jobsProp.toString()] : new ArrayList<String>()
+    boolean canUseHost = !forceBuilderRequested(project) &&
+        isHostLinux &&
+        arch == BeamModuleExtras.nativeArchitecture(project)
+    if (canUseHost && !isHostGlibcCompatible(project)) {
+      project.logger.lifecycle(
+          "Host glibc is newer than Debian 12 (2.36); building workers in ${rustBuilderImage}.")
+      canUseHost = false
+    }
+
+    if (canUseHost) {
+      project.exec({ ExecSpec spec ->
+        spec.workingDir(build.rustDir)
+        spec.environment(build.versions.cargoEnv())
+        spec.environment('RUSTFLAGS', rustFlags)
+        spec.commandLine(['cargo', 'build', '--profile', cargoProfile] + jobFlags + targetFlags)
+      } as Action<ExecSpec>)
+      project.copy({ CopySpec spec ->
+        spec.from(new File(build.rustDir, "target/${cargoProfile}"))
+        spec.into(outDir)
+        spec.include(examples)
+      } as Action<CopySpec>)
+      if (splitDebug) {
+        project.exec({ ExecSpec spec ->
+          spec.workingDir(outDir)
+          spec.commandLine('sh', '-c', splitDebugInfo(examples, 'objcopy'))
+        } as Action<ExecSpec>)
+      }
+    } else {
+      ensureBuilderImage()
+      File crossTarget = build.buildFile('cross-target')
+      crossTarget.mkdirs()
+
+      Map<String, String> gnuByArch = [amd64: 'x86_64', arm64: 'aarch64']
+      String gnuArch = gnuByArch[arch] ?: 'x86_64'
+      String outDirInContainer = "/workspace/sdks/rust/build/linux_${arch}"
+      String copyOut = examples
+          .collect { String bin ->
+            "cp /tmp/target/${rustTarget}/${cargoProfile}/${bin} ${outDirInContainer}/${bin}"
+          }
+          .join(' && ') +
+          (splitDebug
+              ? " && cd ${outDirInContainer} && " + splitDebugInfo(examples, "${gnuArch}-linux-gnu-objcopy".toString())
+              : '')
+      String compileScript = "CARGO_TARGET_DIR=/tmp/target cargo build --profile ${cargoProfile} " +
+          "${(jobFlags + targetFlags).join(' ')} --target ${rustTarget} && ${copyOut}"
+      project.exec({ ExecSpec spec ->
+        spec.workingDir(project.rootDir)
+        spec.commandLine('docker', 'run', '--rm',
+            '-v', "${project.rootDir.absolutePath}:/workspace",
+            '-v', "${crossTarget.absolutePath}:/tmp/target",
+            '-w', '/workspace/sdks/rust',
+            '-e', "BEAM_SDK_VERSION=${sdkVer}",
+            '-e', "BEAM_RELEASE_VERSION=${build.versions.releaseVersion}",
+            '-e', "BEAM_VERSION=${build.versions.beamVersion}",
+            '-e', "RUSTFLAGS=${rustFlags}",
+            rustBuilderImage,
+            'sh', '-c', compileScript)
+      } as Action<ExecSpec>)
+    }
+  }
+
+
+  /**
+   * Shell commands that move the debug info of each binary in the current directory to
+   * {@code <bin>.debug} and link it with {@code .gnu_debuglink}. The binary keeps its symbol
+   * table, so backtraces keep function names. Only the binary goes to the runner.
+   */
+  static String splitDebugInfo(List<String> bins, String objcopy) {
+    return bins.collect { String bin ->
+      "${objcopy} --only-keep-debug --compress-debug-sections=zlib ${bin} ${bin}.debug && " +
+          "${objcopy} --strip-debug --add-gnu-debuglink=${bin}.debug ${bin}"
+    }.join(' && ')
+  }
+
+  /**
+   * Where a worker binary keeps its debug info: {@code split} (default) moves it to
+   * {@code <bin>.debug}, {@code embedded} keeps it in the binary. Set {@code -PworkerDebugInfo}.
+   */
+  static String workerDebugInfo(Project project) {
+    String mode = (project.findProperty('workerDebugInfo') ?: 'split').toString()
+    if (!(mode in ['split', 'embedded'])) {
+      throw new GradleException("-PworkerDebugInfo must be 'split' or 'embedded', not '${mode}'.")
+    }
+    return mode
+  }
+
+  /** The split debug file of a worker binary. */
+  static File debugFileFor(File binary) {
+    return new File(binary.parentFile, "${binary.name}.debug")
+  }
+
+  /** Registers a task that compiles one Linux worker binary into {@code build/linux_<arch>/}. */
+  void registerWorkerTask(
+      String name,
+      String description,
+      String bin,
+      String arch = config.workerArch,
+      String supplyKey = null,
+      Closure<Boolean> customOnlyIf = null) {
+    Project project = build.project
+    project.tasks.register(name) { Task task ->
+      task.group = 'Build'
+      task.description = description
+      if (customOnlyIf != null) {
+        task.onlyIf { customOnlyIf.call() }
+      } else if (supplyKey != null) {
+        task.onlyIf { config.suppliedWorkerBinary(supplyKey) == null }
+      }
+      task.inputs.files(config.rustWorkspaceTree)
+      task.inputs.property('bin', bin)
+      task.inputs.property('arch', arch)
+      task.inputs.property('sdkVersion', build.versions.sdkVersion)
+      task.inputs.property('targetCpu', (project.findProperty('workerTargetCpu') ?: 'default').toString())
+      task.inputs.property('useBuilder', forceBuilderRequested(project))
+      task.inputs.property('workerDebugInfo', workerDebugInfo(project))
+      task.outputs.file(config.workerBinaryFor(bin, arch))
+      task.outputs.file(debugFileFor(config.workerBinaryFor(bin, arch)))
+
+      task.doLast { compileWorkers([bin], arch, build.versions.sdkVersion) }
+    }
+  }
+
+  private void registerAll() {
+    Project project = build.project
+    project.tasks.register('buildBuilderImage', Exec) { Exec task ->
+      task.group = 'Build'
+      task.description = 'Build the beam_rust_builder Docker image'
+      task.workingDir(new File(build.rustDir, 'container'))
+      task.commandLine('docker', 'build', '-t', rustBuilderImage, '-f', 'Dockerfile.builder', '.')
+    }
+
+    registerWorkerTask(
+        'buildWorker',
+        'Build a Linux worker binary for container/Dataflow execution (-Pexample=gaming -PexampleArch=amd64)',
+        config.selectedExample,
+        config.workerArch,
+        null,
+        {
+          String supplied = config.suppliedWorkerBinary(config.selectedExample)
+          return supplied == null ||
+              (supplied == 'none' && project.gradle.taskGraph.hasTask("${project.path}:prebakedImage".toString()))
+        })
+
+    registerWorkerTask(
+        'buildRunnerTestsWorker',
+        'Build Linux worker binary for ValidatesRunner Dataflow execution (-PexampleArch=amd64)',
+        'beam-runner-tests-worker')
+
+    project.tasks.register('docker') { Task task ->
+      task.group = 'Build'
+      task.description = 'Build the Rust SDK base container image (apache/beam_rust_sdk)'
+      task.dependsOn(':sdks:rust:container:docker')
+    }
+
+    project.tasks.register('prebakedImage') { Task task ->
+      task.group = 'Build'
+      task.description = "Build an example's worker image with its binary pre-baked, " +
+          'beam_rust_example_<example>[_flex] (-Pexample=wordcount [-PbaseImage=<image>] [-Pflex] [-Ppush-containers])'
+      task.dependsOn('buildWorker')
+
+      task.doLast {
+        String example = config.selectedExample
+        File dockerfile = project.file("examples/${example}/Dockerfile")
+        if (!dockerfile.exists()) {
+          throw new GradleException("Example '${example}' has no Dockerfile (expected ${dockerfile}). " +
+              'examples/wordcount/Dockerfile shows the layout.')
+        }
+        String defaultBase = defaultBaseImage()
+        String baseImage = config.resolveProp(example, 'baseImage', null, defaultBase)
+        Object flexProp = project.findProperty('flex')
+        boolean flex = flexProp instanceof CharSequence && flexProp.toString() != 'false'
+        String imageName = rustImageName("example_${example}${flex ? '_flex' : ''}")
+
+        if (baseImage == defaultBase) {
+          requireLocalImage(baseImage, config.workerArch)
+        }
+
+        String supplied = config.suppliedWorkerBinary(example)
+        File binary = (supplied != null && supplied != 'none')
+            ? project.file(supplied)
+            : config.workerBinaryFor(example, config.workerArch)
+        if (!binary.isFile()) {
+          throw new GradleException("No worker binary at ${binary} to bake into ${imageName}.")
+        }
+        File context = build.buildFile("prebaked/${example}")
+        project.delete(context)
+        project.copy({ CopySpec spec ->
+          spec.from(binary)
+          spec.into(context)
+          spec.rename { example }
+        } as Action<CopySpec>)
+
+        project.exec({ ExecSpec spec ->
+          spec.commandLine('docker', 'build',
+              '--platform', "linux/${config.workerArch}",
+              '--build-arg', "BASE_IMAGE=${baseImage}",
+              '--target', flex ? 'flex' : 'worker',
+              '-t', imageName,
+              '-f', dockerfile.absolutePath,
+              context.absolutePath)
+        } as Action<ExecSpec>)
+        if (project.rootProject.hasProperty('push-containers')) {
+          project.exec({ ExecSpec spec -> spec.commandLine('docker', 'push', imageName) } as Action<ExecSpec>)
+        }
+        task.logger.lifecycle("Built ${imageName}. Launch with --sdk_container_image=${imageName} and no " +
+            '--worker_binary (-PworkerBinary=none with the Gradle launch tasks).')
+      }
+    }
+  }
+}

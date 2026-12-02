@@ -28,8 +28,22 @@ description = "Apache Beam Rust SDK umbrella crate"
 [lib]
 name = "beam"
 
+# A pipeline needs a runner, the Fn API worker harness, the connectors it reads
+# and writes with, and the schema derive. Cargo links transitive crates but does
+# not expose them, and link-time registries (`inventory`) keep only linked crates.
+# The facade depends on and re-exports them under the `beam` library name, so a
+# binary can declare one dependency without renaming:
+#
+#     apache-beam = { version = "0.1", features = ["dataflow", "mimalloc"] }
+#
+# Default features include `prism`, and features are additive, so `dataflow` alone also
+# links Prism. Set `default-features = false` to build without Prism.
 [features]
-default = ["fluent", "io-file", "derive"]
+default = ["fluent", "io-file", "derive", "prism"]
+# Opt-in `#[global_allocator]` for worker binaries. Do not enable this feature in
+# libraries. Enable it in pipeline binaries for multi-threaded allocation throughput:
+# a worker allocates and frees buffers per element from many threads at once.
+mimalloc = ["dep:mimalloc"]
 fluent = ["dep:beam_fluent"]
 io-file = ["dep:beam_io_file"]
 # Google Cloud: one feature per connector, each with only its own dependencies.
@@ -53,6 +67,7 @@ beam_io_gcp = { workspace = true, optional = true }
 beam_runner_dataflow = { workspace = true, optional = true }
 beam_runner_prism = { workspace = true, optional = true }
 beam_testing = { workspace = true, optional = true }
+mimalloc = { workspace = true, optional = true }
 
 [lints]
 workspace = true
