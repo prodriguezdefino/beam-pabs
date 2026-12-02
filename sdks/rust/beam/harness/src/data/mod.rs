@@ -40,7 +40,8 @@ use beam_model::fn_execution::{
 use inbound::InboundLimit;
 use inbound::deliver;
 pub use inbound::{
-    DataChannelState, INBOUND_QUEUE_CHUNKS, InboundReceiver, UNREGISTERED_DATA_TIMEOUT, lock_state,
+    DataChannelState, INBOUND_BASE_BYTES, INBOUND_QUEUE_CHUNKS, InboundReceiver,
+    UNREGISTERED_DATA_TIMEOUT, lock_state,
 };
 pub use outbound::{FlushLimits, OUTBOUND_FLUSH_BYTES, OUTBOUND_QUEUE_MESSAGES, Outbound};
 

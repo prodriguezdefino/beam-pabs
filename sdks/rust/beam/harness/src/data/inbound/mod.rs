@@ -23,9 +23,10 @@
 //! and takes room there until the bundle reads it: first in the queue's own room of
 //! [`INBOUND_QUEUE_CHUNKS`], then in the stream's limit. A bundle that stops reading, for
 //! example because the runner does not read its output, holds up only its own data until
-//! the limit is full: [`INBOUND_QUEUE_CHUNKS`] for each open queue, plus up to as much again
-//! while output waits on the runner (see [`InboundLimit::raise`]). Only then does the
-//! stream wait.
+//! the limit is full: [`INBOUND_QUEUE_CHUNKS`] for each open queue, plus extra room added
+//! while output waits on the runner (see [`InboundLimit::raise`]) or while a registered
+//! receiver waits on an empty queue. Extra room shrinks back as queues drain. Only when no
+//! room can be added does the stream wait.
 //!
 //! - [`routes`]: the per-instruction queues and the reader's side of them.
 //! - [`limit`]: the stream's limit.
@@ -50,6 +51,12 @@ use routes::{Batch, Routes};
 /// stream's limit on chunks held beyond the queues' own room.
 pub const INBOUND_QUEUE_CHUNKS: usize = 100;
 
+/// Base byte budget shared by all inbound queues on a stream before backpressure starts.
+pub const INBOUND_BASE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Extra byte room added per starvation raise while a registered receiver waits for data.
+pub(super) const INBOUND_STARVED_RAISE_BYTES: usize = 32 * 1024 * 1024;
+
 /// Ended instructions remembered so later data for them is dropped, not buffered forever.
 const ENDED_INSTRUCTIONS: usize = 10_000;
 
@@ -60,8 +67,13 @@ pub const UNREGISTERED_DATA_TIMEOUT: Duration = Duration::from_secs(3 * 60 * 60)
 /// How often a wait for room, in the stream's limit or in one queue, is logged.
 pub(super) const INBOUND_STALL_WARNING: Duration = Duration::from_secs(60);
 
-/// Chunks for one instruction; `None` marks the end of its stream.
-pub(super) type Chunks<T> = Vec<Option<T>>;
+/// How long the stream waits for room while a registered receiver waits on an empty queue
+/// before raising the limit.
+pub(super) const INBOUND_STARVED_RAISE: Duration = Duration::from_millis(50);
+
+/// Chunks for one instruction with each payload's byte length; `None` marks the end of its
+/// stream.
+pub(super) type Chunks<T> = Vec<(Option<T>, usize)>;
 
 /// What the stream received, for stall reports. The element path reads no clock: a report
 /// gives the messages since the previous report instead of the time of the last message.
@@ -134,9 +146,10 @@ impl DataChannelState {
                      is_last,
                      ..
                  }| {
+                    let len = data.len();
                     let chunks = [
-                        (!data.is_empty()).then_some(Some(data)),
-                        is_last.then_some(None),
+                        (len > 0).then_some((Some(data), len)),
+                        is_last.then_some((None, 0)),
                     ];
                     data_routes.route(
                         &instruction_id,
@@ -154,9 +167,10 @@ impl DataChannelState {
                 // The message moves into its chunk, so the id is copied once per message.
                 let id = timer.instruction_id.clone();
                 let is_last = timer.is_last;
+                let len = timer.timers.len();
                 let chunks = [
-                    (!timer.timers.is_empty()).then_some(Some(timer)),
-                    is_last.then_some(None),
+                    (len > 0).then_some((Some(timer), len)),
+                    is_last.then_some((None, 0)),
                 ];
                 timer_routes.route(&id, chunks.into_iter().flatten().collect(), limit)
             })

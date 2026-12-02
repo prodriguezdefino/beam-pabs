@@ -20,4 +20,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod data_plane_test;
+mod inbound_bytes;
+mod inbound_limit;
 mod outbound_test;
