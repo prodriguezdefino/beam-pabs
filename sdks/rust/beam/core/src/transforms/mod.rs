@@ -29,6 +29,7 @@
 use crate::pipeline::ResourceHints;
 use crate::values::{PInput, POutput};
 
+mod batch_elements;
 pub(crate) mod combine;
 mod composite;
 mod count;
@@ -47,8 +48,13 @@ mod inspect;
 mod map;
 mod partition;
 mod periodic_impulse;
+pub(crate) mod reshuffle;
+mod to_rows;
 mod try_map;
+mod with_keys;
+mod write_result;
 
+pub use batch_elements::{BatchElements, ExplodeBatch};
 pub use combine::{
     AnySample, ApproximateQuantiles, ApproximateUnique, CombineFn, CombineGlobally, CombinePerKey,
     CombiningState, Compare, Compose, ComposePart, MapOutput, Max, Mean, Min, Natural, Numeric, On,
@@ -82,7 +88,11 @@ pub use inspect::Inspect;
 pub use map::Map;
 pub use partition::Partition;
 pub use periodic_impulse::PeriodicImpulse;
+pub use reshuffle::Reshuffle;
+pub use to_rows::{FromRows, ToRows};
 pub use try_map::TryMap;
+pub use with_keys::WithKeys;
+pub use write_result::WriteResult;
 
 pub(crate) use display_data::DisplayDataBuilder;
 

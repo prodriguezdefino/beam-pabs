@@ -27,11 +27,11 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use super::pvalue::{PInput, POutput};
-use crate::coders::extract_row_schema;
-use crate::pipeline::Pipeline;
+use crate::coders::{DefaultCoder, URN_ROW, extract_row_schema};
 use crate::pipeline::graph::PipelineInner;
-use crate::schema::{Row, RowElement, Schema};
-use crate::transforms::PTransform;
+use crate::pipeline::{Pipeline, PipelineError};
+use crate::schema::{BeamRow, Row, RowElement, Schema};
+use crate::transforms::{PTransform, TryPTransform};
 use beam_model::pipeline as proto;
 
 /// Whether a [`PCollection`] is bounded (finite) or unbounded (streaming). Pipeline
@@ -171,16 +171,17 @@ impl<T: 'static> PCollection<T> {
         self.pipeline.apply_transform(&name.into(), self, transform)
     }
 
-    /// The row schema carried by this PCollection's coder, if it has one.
-    ///
-    /// Unwraps wrapper, KV, and iterable coders to find the row coder. Returns `None` if
-    /// there is no row coder or if multiple distinct row schemas exist. A worker gets the
-    /// schema of a cross-language output from the job options, so submit with
-    /// [`Pipeline::options`].
-    pub fn row_schema(&self) -> Option<Arc<Schema>> {
-        let lock = self.pipeline.lock();
-        let coder_id = self.live_coder_id(&lock);
-        extract_row_schema(coder_id, &lock.components.coders)
+    /// Applies a [`TryPTransform`] to this PCollection under the name `name`.
+    pub fn try_apply<Tform>(
+        &self,
+        name: impl Into<String>,
+        transform: Tform,
+    ) -> Result<Tform::Output, Tform::Error>
+    where
+        Tform: TryPTransform<Self>,
+    {
+        self.pipeline
+            .try_apply_transform(&name.into(), self, transform)
     }
 
     /// Replaces the coder of this PCollection in the pipeline graph. The coder must encode `T`.
@@ -202,12 +203,35 @@ impl<T: 'static> PCollection<T> {
     /// The coder of this PCollection, if the graph has it. The output of a cross-language
     /// transform has no coder until the expansion service replies.
     pub(crate) fn registered_coder_id(&self) -> Option<String> {
-        self.pipeline
-            .lock()
-            .components
+        let lock = self.pipeline.lock();
+        let coder_id = self.live_coder_id(&lock);
+        lock.components
             .coders
-            .contains_key(&self.coder_id)
-            .then(|| self.coder_id.clone())
+            .contains_key(coder_id)
+            .then(|| coder_id.to_string())
+    }
+
+    /// Gives this PCollection the coder that `derive` builds from the coder of `source`.
+    ///
+    /// Use this in composite transforms that wrap an upstream element `U` inside a tuple,
+    /// `Option`, or `Vec`. A dynamic [`Row`] carries its schema in its PCollection coder, not
+    /// in its Rust type, so wrapping it without deriving the coder drops the schema.
+    ///
+    /// Keeps the default coder of `T` while `source` has no registered coder (for example
+    /// before a cross-language expansion replies). Call it only on the output of the transform
+    /// that is being expanded.
+    pub fn with_coder_derived_from<U: 'static>(
+        self,
+        source: &PCollection<U>,
+        derive: impl FnOnce(&Pipeline, &str) -> String,
+    ) -> Self {
+        match source.registered_coder_id() {
+            Some(coder_id) => {
+                let derived = derive(&self.pipeline, &coder_id);
+                self.with_coder_id(derived)
+            }
+            None => self,
+        }
     }
 
     /// Gives this PCollection the coder of `source`, which has the same element type. A
@@ -218,28 +242,77 @@ impl<T: 'static> PCollection<T> {
             None => self,
         }
     }
+
+    /// Replaces the windowing strategy of this PCollection in the pipeline graph.
+    pub(crate) fn with_windowing_strategy_id(self, windowing_strategy_id: String) -> Self {
+        if let Some(pcoll) = self
+            .pipeline
+            .lock()
+            .components
+            .pcollections
+            .get_mut(&self.id)
+        {
+            pcoll.windowing_strategy_id = windowing_strategy_id;
+        }
+        self
+    }
+
+    /// Gives this PCollection the windowing strategy of `source`.
+    pub(crate) fn with_windowing_strategy_of<U: 'static>(self, source: &PCollection<U>) -> Self {
+        let ws_id = source.windowing_strategy_id();
+        self.with_windowing_strategy_id(ws_id)
+    }
+
+    /// The row schema carried by this PCollection's coder, if it has one.
+    ///
+    /// Unwraps wrapper, KV, and iterable coders to find the row coder. Returns `None` if
+    /// there is no row coder or if multiple distinct row schemas exist. A worker gets the
+    /// coder of a cross-language output from the job options, so submit the job with
+    /// [`Pipeline::options`].
+    pub fn row_schema(&self) -> Option<Arc<Schema>> {
+        let lock = self.pipeline.lock();
+        let coder_id = self.live_coder_id(&lock);
+        extract_row_schema(coder_id, &lock.components.coders)
+    }
 }
 
 impl PCollection<RowElement> {
-    /// The same PCollection, with each element as a [`Row`]. The coder stays the same.
+    /// The same PCollection, with each element as a [`Row`]. The coder
+    /// stays the same.
     pub fn as_rows(&self) -> PCollection<Row> {
-        PCollection::new(
-            self.id.clone(),
-            self.coder_id.clone(),
-            self.pipeline.clone(),
-        )
+        PCollection::new(self.id.clone(), self.coder_id(), self.pipeline.clone())
+    }
+}
+
+impl<T: BeamRow> PCollection<T> {
+    /// The same PCollection, with each element as a [`RowElement`],
+    /// if its coder is the row coder of the schema of `T`. Else `None`, and the elements need
+    /// a conversion such as `ToRows`.
+    pub fn as_row_elements(&self) -> Option<PCollection<RowElement>> {
+        let coder_id = {
+            let lock = self.pipeline.lock();
+            let coder_id = self.live_coder_id(&lock);
+            let is_row_coder = lock
+                .components
+                .coders
+                .get(coder_id)
+                .and_then(|coder| coder.spec.as_ref())
+                .is_some_and(|spec| {
+                    spec.urn == URN_ROW
+                        && Schema::from_proto_bytes(&spec.payload)
+                            .is_ok_and(|schema| T::matches_schema(&schema))
+                });
+            is_row_coder.then(|| coder_id.to_string())
+        };
+        coder_id.map(|coder_id| PCollection::new(self.id.clone(), coder_id, self.pipeline.clone()))
     }
 }
 
 impl PCollection<Row> {
-    /// The same PCollection, with each element as a [`RowElement`]: the input of a `DoFn` that
-    /// reads the row coder bytes. The coder stays the same.
+    /// The same PCollection, with each element as a [`RowElement`]:
+    /// the input of a `DoFn` that reads the row coder bytes. The coder stays the same.
     pub fn as_row_elements(&self) -> PCollection<RowElement> {
-        PCollection::new(
-            self.id.clone(),
-            self.coder_id.clone(),
-            self.pipeline.clone(),
-        )
+        PCollection::new(self.id.clone(), self.coder_id(), self.pipeline.clone())
     }
 
     /// Replaces the coder with a `beam:coder:row:v1` coder that carries `schema`. Call it
@@ -248,6 +321,24 @@ impl PCollection<Row> {
     pub fn with_row_schema(self, schema: &Schema) -> Self {
         let coder_id = self.pipeline.register_row_coder(schema);
         self.with_coder_id(coder_id)
+    }
+}
+
+impl<K: DefaultCoder> PCollection<(K, Row)> {
+    /// Replaces the value coder with a `beam:coder:row:v1` coder carrying `schema`.
+    ///
+    /// Keeps the existing key coder when registered, or registers `K::register_coder`. Call
+    /// this on `(K, Row)` outputs so downstream steps can decode the row values.
+    pub fn with_value_row_schema(self, schema: &Schema) -> Self {
+        let key_coder_id = self
+            .pipeline
+            .kv_coder_parts(&self.coder_id())
+            .map_or_else(|| K::register_coder(&self.pipeline), |(k, _)| k);
+        let value_coder_id = self.pipeline.register_row_coder(schema);
+        let kv_coder_id = self
+            .pipeline
+            .register_kv_coder(key_coder_id, value_coder_id);
+        self.with_coder_id(kv_coder_id)
     }
 }
 
@@ -305,6 +396,7 @@ impl<T: 'static> PCollectionList<T> {
         &self.pipeline
     }
 
+    /// Creates an empty list in `pipeline`.
     pub fn empty(pipeline: Pipeline) -> Self {
         Self {
             pipeline,
@@ -321,20 +413,44 @@ impl<T: 'static> PCollectionList<T> {
         }
     }
 
+    /// Creates a collection list from `pipeline` and `collections`.
+    ///
+    /// Accepts an empty `collections` vector. Records a construction error if any collection
+    /// belongs to a different pipeline.
     pub fn from_vec(pipeline: Pipeline, collections: Vec<PCollection<T>>) -> Self {
+        for collection in &collections {
+            if !collection.pipeline().same_as(&pipeline) {
+                pipeline.record_construction_error(PipelineError::InvalidConstruction {
+                    transform_id: "PCollectionList".to_string(),
+                    reason: "all collections in a PCollectionList must belong to the same pipeline"
+                        .to_string(),
+                });
+                break;
+            }
+        }
         Self {
             pipeline,
             collections,
         }
     }
 
-    /// Appends `collection` and returns the list, for chaining.
+    /// Appends `collection` and returns the list.
     pub fn and(mut self, collection: PCollection<T>) -> Self {
-        self.collections.push(collection);
+        self.push(collection);
         self
     }
 
+    /// Appends `collection` to the list. Records a construction error if `collection` belongs to
+    /// a different pipeline.
     pub fn push(&mut self, collection: PCollection<T>) {
+        if !collection.pipeline().same_as(&self.pipeline) {
+            self.pipeline
+                .record_construction_error(PipelineError::InvalidConstruction {
+                    transform_id: "PCollectionList".to_string(),
+                    reason: "all collections in a PCollectionList must belong to the same pipeline"
+                        .to_string(),
+                });
+        }
         self.collections.push(collection);
     }
 
@@ -365,6 +481,19 @@ impl<T: 'static> PCollectionList<T> {
         Tform: PTransform<Self>,
     {
         self.pipeline.apply_transform(&name.into(), self, transform)
+    }
+
+    /// Applies a [`TryPTransform`] to this collection list under the name `name`.
+    pub fn try_apply<Tform>(
+        &self,
+        name: impl Into<String>,
+        transform: Tform,
+    ) -> Result<Tform::Output, Tform::Error>
+    where
+        Tform: TryPTransform<Self>,
+    {
+        self.pipeline
+            .try_apply_transform(&name.into(), self, transform)
     }
 
     /// The id of each collection, by `{prefix}_{index}`.

@@ -35,12 +35,14 @@ mod encode;
 pub(crate) mod header;
 mod plan;
 mod skip;
+pub(crate) mod walk;
 
 pub(crate) use decode::decode_field_value;
 pub use element::{RowElementCoder, RowStructCoder};
 pub(crate) use encode::encode_field_value;
 pub(crate) use plan::RowPlan;
 pub use skip::skip_field_value;
+pub use walk::{RowOps, RowVisitor, RowWalk, WireValue};
 
 use std::io::{self, Error as IoError, ErrorKind};
 use std::sync::Arc;
