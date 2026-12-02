@@ -20,105 +20,25 @@
 //! Tests for the in-process loopback `WorkerPool` gRPC server.
 
 use std::collections::HashMap;
+use std::env;
+use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use beam_model::fn_execution::beam_fn_control_server::{BeamFnControl, BeamFnControlServer};
-use beam_model::fn_execution::beam_fn_data_server::{BeamFnData, BeamFnDataServer};
+use beam::options::PipelineOptions;
 use beam_model::fn_execution::beam_fn_external_worker_pool_client::BeamFnExternalWorkerPoolClient;
-use beam_model::fn_execution::{
-    Elements, GetProcessBundleDescriptorRequest, InstructionRequest, InstructionResponse,
-    ProcessBundleDescriptor, StartWorkerRequest, StopWorkerRequest,
-};
+use beam_model::fn_execution::{StartWorkerRequest, StopWorkerRequest};
 use beam_model::pipeline::ApiServiceDescriptor;
 use beam_runner_portable::WorkerPool;
-use tokio::net::TcpListener;
+use beam_test_utils::mock_fn_api::{ControlBehavior, ControlEvent, MockFnApiRunner, bind_local};
 use tokio::sync::mpsc;
 use tokio::time;
-use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
-use tonic::transport::Server;
-use tonic::{Request, Response, Status, Streaming};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ControlEvent {
-    Connected(String),
-    Closed(String),
-}
-
-struct FakeFnApi {
-    events: mpsc::UnboundedSender<ControlEvent>,
-}
-
-fn worker_id_of<T>(request: &Request<T>) -> String {
-    request
-        .metadata()
-        .get("worker_id")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default()
-        .to_string()
-}
-
-#[tonic::async_trait]
-impl BeamFnControl for FakeFnApi {
-    type ControlStream = ReceiverStream<Result<InstructionRequest, Status>>;
-
-    async fn control(
-        &self,
-        request: Request<Streaming<InstructionResponse>>,
-    ) -> Result<Response<Self::ControlStream>, Status> {
-        let id = worker_id_of(&request);
-        let mut inbound = request.into_inner();
-        let events = self.events.clone();
-        let (tx, rx) = mpsc::channel(1);
-        let _ = events.send(ControlEvent::Connected(id.clone()));
-        tokio::spawn(async move {
-            while let Ok(Some(_)) = inbound.message().await {}
-            drop(tx);
-            let _ = events.send(ControlEvent::Closed(id));
-        });
-        Ok(Response::new(ReceiverStream::new(rx)))
-    }
-
-    async fn get_process_bundle_descriptor(
-        &self,
-        _request: Request<GetProcessBundleDescriptorRequest>,
-    ) -> Result<Response<ProcessBundleDescriptor>, Status> {
-        Err(Status::unimplemented("fake"))
-    }
-}
-
-#[tonic::async_trait]
-impl BeamFnData for FakeFnApi {
-    type DataStream = ReceiverStream<Result<Elements, Status>>;
-
-    async fn data(
-        &self,
-        request: Request<Streaming<Elements>>,
-    ) -> Result<Response<Self::DataStream>, Status> {
-        let mut inbound = request.into_inner();
-        let (tx, rx) = mpsc::channel(1);
-        tokio::spawn(async move {
-            while let Ok(Some(_)) = inbound.message().await {}
-            drop(tx);
-        });
-        Ok(Response::new(ReceiverStream::new(rx)))
-    }
-}
 
 async fn start_fake_fn_api() -> (String, mpsc::UnboundedReceiver<ControlEvent>) {
     let (events_tx, events_rx) = mpsc::unbounded_channel();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
-    tokio::spawn(async move {
-        Server::builder()
-            .add_service(BeamFnControlServer::new(FakeFnApi {
-                events: events_tx.clone(),
-            }))
-            .add_service(BeamFnDataServer::new(FakeFnApi { events: events_tx }))
-            .serve_with_incoming(TcpListenerStream::new(listener))
-            .await
-            .unwrap();
-    });
+    let (listener, endpoint) = bind_local().await;
+    let runner = MockFnApiRunner::default().with_control(ControlBehavior::TrackEvents(events_tx));
+    let _handle = runner.serve_control_and_data(listener);
     (endpoint, events_rx)
 }
 
@@ -143,7 +63,7 @@ fn start_request(worker_id: &str, control: &str) -> StartWorkerRequest {
 #[tokio::test]
 async fn test_worker_pool_lifecycle() {
     let (control, mut events) = start_fake_fn_api().await;
-    let mut pool = WorkerPool::start(None, Arc::new(HashMap::new()))
+    let mut pool = WorkerPool::start(None, Arc::new(HashMap::new()), &PipelineOptions::default())
         .await
         .expect("WorkerPool must start on ephemeral port");
     assert_eq!(pool.endpoint(), format!("127.0.0.1:{}", pool.port()));
@@ -248,7 +168,7 @@ async fn test_worker_pool_lifecycle() {
 #[tokio::test]
 async fn dropping_the_worker_pool_stops_its_workers() {
     let (control, mut events) = start_fake_fn_api().await;
-    let pool = WorkerPool::start(None, Arc::new(HashMap::new()))
+    let pool = WorkerPool::start(None, Arc::new(HashMap::new()), &PipelineOptions::default())
         .await
         .expect("WorkerPool must start on ephemeral port");
     let mut client = BeamFnExternalWorkerPoolClient::connect(format!("http://{}", pool.endpoint()))
@@ -274,7 +194,7 @@ async fn dropping_the_worker_pool_stops_its_workers() {
 
 #[tokio::test]
 async fn test_worker_pool_rejects_invalid_start_worker_requests() {
-    let mut pool = WorkerPool::start(None, Arc::default())
+    let mut pool = WorkerPool::start(None, Arc::default(), &PipelineOptions::default())
         .await
         .expect("start WorkerPool");
     let mut client = BeamFnExternalWorkerPoolClient::connect(format!("http://{}", pool.endpoint()))
@@ -311,4 +231,55 @@ async fn test_worker_pool_rejects_invalid_start_worker_requests() {
     );
 
     pool.stop().await;
+}
+
+const OPTIONS_CHILD_ENV: &str = "BEAM_PORTABLE_WORKER_OPTIONS_TEST_CHILD";
+const OPTIONS_TEST: &str = "worker_pool_test::a_loopback_worker_gets_the_pipeline_options";
+
+async fn start_a_worker_with_debug_logs() {
+    assert!(!tracing::enabled!(tracing::Level::DEBUG));
+    let (control, mut events) = start_fake_fn_api().await;
+    let options = PipelineOptions::parse_from(["test", "--default_sdk_harness_log_level=debug"]);
+    let mut pool = WorkerPool::start(None, Arc::new(HashMap::new()), &options)
+        .await
+        .expect("WorkerPool must start on ephemeral port");
+    let mut client = BeamFnExternalWorkerPoolClient::connect(format!("http://{}", pool.endpoint()))
+        .await
+        .expect("pool must serve gRPC");
+    client
+        .start_worker(start_request("w1", &control))
+        .await
+        .unwrap();
+    assert_eq!(
+        next_event(&mut events).await,
+        ControlEvent::Connected("w1".into())
+    );
+
+    assert!(
+        tracing::enabled!(tracing::Level::DEBUG),
+        "the worker sets the log level of the options"
+    );
+    pool.stop().await;
+}
+
+#[tokio::test]
+async fn a_loopback_worker_gets_the_pipeline_options() {
+    if env::var_os(OPTIONS_CHILD_ENV).is_some() {
+        start_a_worker_with_debug_logs().await;
+        return;
+    }
+
+    let exe = env::current_exe().expect("path of the running test binary");
+    let out = Command::new(exe)
+        .args(["--exact", OPTIONS_TEST, "--nocapture", "--test-threads=1"])
+        .env(OPTIONS_CHILD_ENV, "1")
+        .env_remove("RUST_LOG")
+        .output()
+        .expect("run the child test process");
+    assert!(
+        out.status.success(),
+        "child failed:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
