@@ -17,6 +17,7 @@
  * under the License.
  */
 
+mod bundle_split_test;
 mod chain_internals_test;
 mod handler_lookup_test;
 mod to_string_test;

@@ -27,14 +27,17 @@ pub mod logging;
 #[doc(hidden)]
 pub mod provisioning;
 pub mod state;
+pub mod status;
 pub mod user_state;
 
 pub use beam_model as model;
 
+pub use bundle_processor::BundleProcessor;
 pub use data::DataManager;
 pub use logging::{
     BeamFnLoggingHandle, BeamFnLoggingLayer, LoggingClient, create_layer, init_logging,
     set_global_client,
 };
 pub use state::{FnApiSideInputReader, StateChannel};
+pub use status::{WorkerMetrics, WorkerStatusHandler, format_status_info};
 pub use user_state::BundleUserState;

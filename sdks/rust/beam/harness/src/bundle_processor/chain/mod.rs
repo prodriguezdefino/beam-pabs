@@ -38,23 +38,7 @@ mod sink;
 mod stats;
 
 pub(super) use super::pardo_payload;
-#[expect(
-    unused_imports,
-    reason = "BundleProcessor in the next commit wires these modules"
-)]
 pub(super) use build::{OperatorGraph, Source};
-#[expect(
-    unused_imports,
-    reason = "BundleProcessor in the next commit wires these modules"
-)]
 pub(super) use instances::Instances;
-#[expect(
-    unused_imports,
-    reason = "BundleProcessor in the next commit wires these modules"
-)]
 pub(super) use sink::{ChainCtx, finish_chain, invoke_operator, push_source};
-#[expect(
-    unused_imports,
-    reason = "BundleProcessor in the next commit wires these modules"
-)]
 pub(super) use stats::{PCollectionStats, PCollectionStatsReader};
