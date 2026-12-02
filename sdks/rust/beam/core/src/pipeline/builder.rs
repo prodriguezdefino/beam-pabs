@@ -171,6 +171,11 @@ impl Pipeline {
         }
     }
 
+    /// Registers a `WindowingStrategy` and returns its id, reusing an identical registered one.
+    pub(crate) fn register_windowing_strategy(&self, strategy: proto::WindowingStrategy) -> String {
+        self.lock().register_windowing_strategy(strategy)
+    }
+
     /// Adds a PCollection to the pipeline graph.
     pub(crate) fn add_pcollection<T: 'static>(
         &self,
