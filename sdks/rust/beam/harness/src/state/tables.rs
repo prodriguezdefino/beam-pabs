@@ -1,4 +1,3 @@
-#![allow(dead_code, reason = "used by side inputs and user state in the next commits")]
 /*
  * Licensed to the Apache Software Foundation (ASF) under one
  * or more contributor license agreements.  See the NOTICE file
@@ -53,55 +52,19 @@ impl StateCellKey {
     }
 
     pub(crate) fn bag_state_key(&self) -> StateKey {
-        StateKey {
-            r#type: Some(state_key::Type::BagUserState(state_key::BagUserState {
-                transform_id: self.transform_id.clone(),
-                user_state_id: self.state_id.clone(),
-                window: self.window.clone(),
-                key: self.key.clone(),
-            })),
-        }
+        bag_state_key(self.parts())
     }
 
     pub(crate) fn multimap_keys_state_key(&self) -> StateKey {
-        StateKey {
-            r#type: Some(state_key::Type::MultimapKeysUserState(
-                state_key::MultimapKeysUserState {
-                    transform_id: self.transform_id.clone(),
-                    user_state_id: self.state_id.clone(),
-                    window: self.window.clone(),
-                    key: self.key.clone(),
-                },
-            )),
-        }
+        multimap_keys_state_key(self.parts())
     }
 
     pub(crate) fn multimap_entry_state_key(&self, map_key: Vec<u8>) -> StateKey {
-        StateKey {
-            r#type: Some(state_key::Type::MultimapUserState(
-                state_key::MultimapUserState {
-                    transform_id: self.transform_id.clone(),
-                    user_state_id: self.state_id.clone(),
-                    window: self.window.clone(),
-                    key: self.key.clone(),
-                    map_key,
-                },
-            )),
-        }
+        multimap_entry_state_key(self.parts(), map_key)
     }
 
     pub(crate) fn ordered_list_state_key(&self, start: i64, end: i64) -> StateKey {
-        StateKey {
-            r#type: Some(state_key::Type::OrderedListUserState(
-                state_key::OrderedListUserState {
-                    transform_id: self.transform_id.clone(),
-                    user_state_id: self.state_id.clone(),
-                    window: self.window.clone(),
-                    key: self.key.clone(),
-                    range: Some(OrderedListRange { start, end }),
-                },
-            )),
-        }
+        ordered_list_state_key(self.parts(), start, end)
     }
 
     pub(crate) fn iterable_side_input_key(&self) -> StateKey {
@@ -139,6 +102,67 @@ impl StateCellKey {
                 },
             )),
         }
+    }
+}
+
+pub(crate) fn bag_state_key((transform_id, state_id, window, key): StateCellRef<'_>) -> StateKey {
+    StateKey {
+        r#type: Some(state_key::Type::BagUserState(state_key::BagUserState {
+            transform_id: transform_id.to_string(),
+            user_state_id: state_id.to_string(),
+            window: window.to_vec(),
+            key: key.to_vec(),
+        })),
+    }
+}
+
+pub(crate) fn multimap_keys_state_key(
+    (transform_id, state_id, window, key): StateCellRef<'_>,
+) -> StateKey {
+    StateKey {
+        r#type: Some(state_key::Type::MultimapKeysUserState(
+            state_key::MultimapKeysUserState {
+                transform_id: transform_id.to_string(),
+                user_state_id: state_id.to_string(),
+                window: window.to_vec(),
+                key: key.to_vec(),
+            },
+        )),
+    }
+}
+
+pub(crate) fn multimap_entry_state_key(
+    (transform_id, state_id, window, key): StateCellRef<'_>,
+    map_key: Vec<u8>,
+) -> StateKey {
+    StateKey {
+        r#type: Some(state_key::Type::MultimapUserState(
+            state_key::MultimapUserState {
+                transform_id: transform_id.to_string(),
+                user_state_id: state_id.to_string(),
+                window: window.to_vec(),
+                key: key.to_vec(),
+                map_key,
+            },
+        )),
+    }
+}
+
+pub(crate) fn ordered_list_state_key(
+    (transform_id, state_id, window, key): StateCellRef<'_>,
+    start: i64,
+    end: i64,
+) -> StateKey {
+    StateKey {
+        r#type: Some(state_key::Type::OrderedListUserState(
+            state_key::OrderedListUserState {
+                transform_id: transform_id.to_string(),
+                user_state_id: state_id.to_string(),
+                window: window.to_vec(),
+                key: key.to_vec(),
+                range: Some(OrderedListRange { start, end }),
+            },
+        )),
     }
 }
 

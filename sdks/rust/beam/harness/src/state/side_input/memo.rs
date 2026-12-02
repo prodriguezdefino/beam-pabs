@@ -124,19 +124,11 @@ impl MemoBudget {
     /// Replaces `freed` held bytes with `added` bytes. Returns false, and changes nothing,
     /// when the total would pass the limit.
     fn replace(&self, freed: usize, added: usize) -> bool {
-        let mut held = self.0.load(Ordering::Relaxed);
-        loop {
-            let total = held.saturating_sub(freed).saturating_add(added);
-            if total > SIDE_INPUT_CACHE_MAX_BYTES {
-                return false;
-            }
-            match self
-                .0
-                .compare_exchange_weak(held, total, Ordering::Relaxed, Ordering::Relaxed)
-            {
-                Ok(_) => return true,
-                Err(actual) => held = actual,
-            }
-        }
+        self.0
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
+                let total = held.saturating_sub(freed).saturating_add(added);
+                (total <= SIDE_INPUT_CACHE_MAX_BYTES).then_some(total)
+            })
+            .is_ok()
     }
 }

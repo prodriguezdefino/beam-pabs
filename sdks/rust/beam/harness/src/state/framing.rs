@@ -1,4 +1,3 @@
-#![allow(dead_code, reason = "used by side inputs and user state in the next commits")]
 /*
  * Licensed to the Apache Software Foundation (ASF) under one
  * or more contributor license agreements.  See the NOTICE file
@@ -32,7 +31,7 @@ use beam::coders::{
 };
 use beam::internals::StateBag;
 use beam_model::pipeline::{Coder, FunctionSpec};
-use bytes::Bytes;
+use bytes::{Buf, Bytes, BytesMut};
 
 /// How the values of one runner coder are delimited in concatenated bytes.
 enum Delimiter {
@@ -242,10 +241,15 @@ impl RunnerFraming {
 
     /// Locates the payload byte range of each runner value in `data`.
     fn split_spans(&self, data: &[u8]) -> Result<Vec<Range<usize>>, String> {
-        match &self.delimiter {
-            Delimiter::LengthPrefix => split_length_prefixed_spans(data),
-            Delimiter::Coder { coder_id, plan } => split_with_plan_spans(data, coder_id, plan),
-        }
+        let mut cursor = data;
+        std::iter::from_fn(|| {
+            (!cursor.is_empty()).then(|| {
+                let payload = self.take_value(&mut cursor)?.len();
+                let end = data.len() - cursor.len();
+                Ok(end - payload..end)
+            })
+        })
+        .collect()
     }
 
     /// Takes the payload of the first value from `cursor`, without its outer length prefix.
@@ -272,42 +276,64 @@ impl RunnerFraming {
     }
 }
 
-/// Locates the payload byte ranges of varint length-prefixed values in `data`.
-fn split_length_prefixed_spans(data: &[u8]) -> Result<Vec<Range<usize>>, String> {
-    let mut cursor = data;
-    std::iter::from_fn(|| {
-        (!cursor.is_empty()).then(|| {
-            let len = VarIntCoder::decode_varint(&mut cursor)
-                .map_err(|e| format!("Failed to read length prefix: {e}"))?;
-            let left = cursor.len();
-            let len = usize::try_from(len)
-                .ok()
-                .filter(|&len| len <= left)
-                .ok_or_else(|| {
-                    format!("Length prefix {len} exceeds remaining data length {left}")
-                })?;
-            let start = data.len() - left;
-            cursor = &cursor[len..];
-            Ok(start..start + len)
-        })
-    })
-    .collect()
+/// Reads complete runner-framed elements across pages, joining partial values that span a
+/// page boundary.
+#[derive(Default)]
+pub(crate) struct PagedElementBuffer {
+    buffer: Bytes,
 }
 
-/// Locates the byte ranges of values of coder `coder_id`, which `plan` skips.
-fn split_with_plan_spans(
-    data: &[u8],
-    coder_id: &str,
-    plan: &SkipPlan,
-) -> Result<Vec<Range<usize>>, String> {
-    let mut cursor = data;
-    std::iter::from_fn(|| {
-        let start = data.len() - cursor.len();
-        (start < data.len()).then(|| {
-            plan.skip(&mut cursor, true)
-                .map_err(|e| format!("Failed to frame value with coder '{coder_id}': {e}"))
-                .map(|()| start..data.len() - cursor.len())
-        })
-    })
-    .collect()
+impl PagedElementBuffer {
+    pub(crate) fn new(first_page: Bytes) -> Self {
+        Self { buffer: first_page }
+    }
+
+    /// Returns the next complete unframed element, pulling pages from `next_page` as needed.
+    pub(crate) fn next_element<E>(
+        &mut self,
+        framing: &RunnerFraming,
+        mut next_page: impl FnMut() -> Option<Result<Bytes, E>>,
+        map_framing_err: impl FnOnce(String) -> E,
+    ) -> Option<Result<Bytes, E>> {
+        loop {
+            let incomplete = if self.buffer.is_empty() {
+                None
+            } else {
+                match framing.first_value(&self.buffer) {
+                    Ok((element, used)) => {
+                        let item = self.buffer.slice(element);
+                        self.buffer.advance(used);
+                        return Some(framing.unframe_rows(item).map_err(map_framing_err));
+                    }
+                    Err(reason) => Some(reason),
+                }
+            };
+            match next_page() {
+                Some(Ok(page)) if page.is_empty() => continue,
+                Some(Ok(page)) => {
+                    self.buffer = if incomplete.is_some() {
+                        join_bytes(&self.buffer, &page)
+                    } else {
+                        page
+                    };
+                }
+                Some(Err(err)) => {
+                    self.buffer = Bytes::new();
+                    return Some(Err(err));
+                }
+                None => {
+                    self.buffer = Bytes::new();
+                    return incomplete.map(|reason| Err(map_framing_err(reason)));
+                }
+            }
+        }
+    }
+}
+
+/// `head` followed by `tail` in one buffer.
+fn join_bytes(head: &[u8], tail: &[u8]) -> Bytes {
+    let mut joined = BytesMut::with_capacity(head.len() + tail.len());
+    joined.extend_from_slice(head);
+    joined.extend_from_slice(tail);
+    joined.freeze()
 }
