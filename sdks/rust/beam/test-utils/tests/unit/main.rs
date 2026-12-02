@@ -20,4 +20,5 @@
 //! In-memory filesystem and timeout guard tests.
 
 mod in_memory_filesystem_test;
+mod managed_schema_test;
 mod timeout_test;
