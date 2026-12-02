@@ -140,6 +140,18 @@ impl<'a> DecodeContext<'a> {
         self
     }
 
+    /// Creates a decode context carrying an optional writer schema for one element slice.
+    pub(crate) const fn from_optional_schema(
+        schema: Option<&'a Arc<crate::schema::Schema>>,
+    ) -> Self {
+        Self {
+            schema,
+            field_map: None,
+            state_reader: None,
+            whole_element: true,
+        }
+    }
+
     /// Decodes one element from a complete element slice.
     pub(crate) fn decode_bytes<T: DefaultCoder>(&self, mut bytes: &[u8]) -> Result<T, CoderError> {
         let cx = Self {
