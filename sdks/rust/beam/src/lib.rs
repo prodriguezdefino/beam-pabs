@@ -80,10 +80,12 @@ mod link {
 /// All that an ordinary pipeline needs.
 ///
 /// Holds the core prelude (`apply` style: `pcoll.apply(Map::new(..))`),
-/// [`run`](beam_core::runners::run) and [`submit`](beam_core::runners::submit).
+/// [`textio`](beam_io_file::textio), [`run`](beam_core::runners::run) and [`submit`](beam_core::runners::submit).
 pub mod prelude {
     pub use beam_core::prelude::*;
 
+    #[cfg(feature = "io-file")]
+    pub use beam_io_file::textio;
 
     pub use beam_core::runners::{run, submit};
 }
