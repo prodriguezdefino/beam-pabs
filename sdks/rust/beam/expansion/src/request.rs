@@ -21,23 +21,34 @@
 
 use crate::PCollectionId;
 use crate::discovery::find_provider;
-use crate::{SchemaTransformProvider, config::decode_config};
+use crate::{SchemaTransformProvider, config::decode_config, managed};
 use beam::pipeline::URN_EXPANSION_SCHEMA_TRANSFORM;
 use beam::schema::Row;
+use beam_io_managed::URN_MANAGED;
 use beam_model::pipeline as proto;
 use std::collections::HashMap;
+
+/// The provider of a request, its config row, and the annotations of the expanded transform.
+pub(super) struct Resolved {
+    pub(super) provider: Box<dyn SchemaTransformProvider>,
+    pub(super) config: Row,
+    pub(super) annotations: HashMap<String, Vec<u8>>,
+    pub(super) spec: Option<proto::FunctionSpec>,
+}
 
 /// Finds the provider and its config row for a request.
 ///
 /// Callers send a `SchemaTransformPayload` under the generic SchemaTransform URN, or an
-/// `ExternalConfigurationPayload` under the provider identifier. Errors are response messages.
-pub(super) fn resolve_request(
-    spec: &proto::FunctionSpec,
-) -> Result<(Box<dyn SchemaTransformProvider>, Row), String> {
+/// `ExternalConfigurationPayload` under the provider identifier. A `SchemaTransformPayload`
+/// for the Managed URN carries a YAML config. Errors are response messages.
+pub(super) fn resolve_request(spec: &proto::FunctionSpec) -> Result<Resolved, String> {
     use prost::Message;
     let (identifier, caller_schema, row_bytes) = if spec.urn == URN_EXPANSION_SCHEMA_TRANSFORM {
         let payload = proto::SchemaTransformPayload::decode(spec.payload.as_slice())
             .map_err(|e| format!("Failed to decode SchemaTransformPayload: {e}"))?;
+        if payload.identifier == URN_MANAGED || payload.identifier == managed::URN_MANAGED_RUST {
+            return managed::resolve(payload);
+        }
         (
             payload.identifier,
             payload.configuration_schema,
@@ -57,7 +68,12 @@ pub(super) fn resolve_request(
         .ok_or_else(|| format!("No SchemaTransformProvider found for URN '{identifier}'"))?;
     let config = decode_config(provider.config_schema(), caller_schema, &row_bytes)
         .map_err(|e| format!("Failed to decode config row for '{identifier}': {e}"))?;
-    Ok((provider, config))
+    Ok(Resolved {
+        provider,
+        config,
+        annotations: HashMap::new(),
+        spec: None,
+    })
 }
 
 /// Gives the input map that the provider receives for the request inputs.
@@ -87,28 +103,12 @@ pub(super) fn input_components(
     caller: Option<&proto::Components>,
     inputs: &HashMap<String, PCollectionId>,
 ) -> proto::Components {
-    let mut seed = proto::Components::default();
-    let Some(caller) = caller else {
-        return seed;
-    };
-    let mut coder_ids = Vec::new();
-    for id in inputs.values() {
-        let Some(pcoll) = caller.pcollections.get(id.as_str()) else {
-            continue;
-        };
-        coder_ids.push(pcoll.coder_id.as_str());
-        if let Some(ws) = caller
-            .windowing_strategies
-            .get(&pcoll.windowing_strategy_id)
-        {
-            if !ws.window_coder_id.is_empty() {
-                coder_ids.push(ws.window_coder_id.as_str());
-            }
-            seed.windowing_strategies
-                .insert(pcoll.windowing_strategy_id.clone(), ws.clone());
-        }
-        seed.pcollections.insert(id.to_string(), pcoll.clone());
+    match caller {
+        Some(caller) => beam::internals::collect_input_components(
+            caller,
+            inputs.values().map(PCollectionId::as_str),
+            false,
+        ),
+        None => proto::Components::default(),
     }
-    seed.coders = beam::pipeline::collect_coder_closure(&caller.coders, coder_ids);
-    seed
 }
