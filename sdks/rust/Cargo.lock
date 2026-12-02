@@ -250,6 +250,7 @@ dependencies = [
  "candle-nn",
  "candle-transformers",
  "clap",
+ "criterion",
  "crossbeam-channel",
  "futures",
  "once_cell",

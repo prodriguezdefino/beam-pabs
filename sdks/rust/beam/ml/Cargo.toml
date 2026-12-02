@@ -36,12 +36,19 @@ default = []
 remote = ["dep:reqwest", "dep:tokio", "dep:futures", "dep:beam_gcp_core"]
 
 # Hugging Face Candle (Pure Rust)
-candle = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:tokenizers", "dep:beam_io_file"]
-candle-cpu = ["candle"]
+candle = [
+    "dep:candle-core",
+    "dep:candle-nn",
+    "dep:candle-transformers",
+    "dep:tokenizers",
+    "dep:beam_io_file",
+    "dep:clap",
+    "dep:serde_json",
+]
 candle-cuda = ["candle", "candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda"]
 candle-metal = ["candle", "candle-core/metal", "candle-nn/metal", "candle-transformers/metal"]
 # ONNX Runtime (Universal Cross-Framework)
-onnx = ["dep:ort", "dep:beam_io_file", "dep:crossbeam-channel"]
+onnx = ["dep:ort", "dep:beam_io_file", "dep:crossbeam-channel", "dep:clap"]
 onnx-dynamic = ["onnx", "ort/load-dynamic"]
 onnx-cuda = ["onnx", "ort/cuda"]
 onnx-tensorrt = ["onnx", "ort/tensorrt"]
@@ -50,9 +57,9 @@ onnx-download-binaries = ["onnx", "ort/download-binaries", "ort/copy-dylibs", "o
 
 [dependencies]
 beam = { package = "apache-beam-core", path = "../core", version = "2.80.0-SNAPSHOT" }
-clap = { workspace = true }
+clap = { workspace = true, optional = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 arc-swap = { workspace = true }
@@ -73,6 +80,8 @@ crossbeam-channel = { workspace = true, optional = true }
 [dev-dependencies]
 beam_fluent = { package = "apache-beam-fluent", path = "../fluent" }
 beam_testing = { workspace = true, features = ["prism"] }
+criterion = { workspace = true }
+serde_json = { workspace = true }
 tokio = { workspace = true }
 wiremock = { workspace = true }
 
@@ -101,3 +110,7 @@ name = "candle"
 path = "tests/candle/main.rs"
 required-features = ["candle"]
 
+[[bench]]
+name = "onnx_pool"
+harness = false
+required-features = ["onnx"]
