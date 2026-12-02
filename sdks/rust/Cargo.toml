@@ -25,6 +25,7 @@ members = [
     "beam/fluent",
     "beam/io/file",
     "beam/io/arrow",
+    "beam/io/parquet",
     "beam/test-utils",
     "beam/harness",
     "beam/runners/prism",
@@ -116,6 +117,7 @@ arrow-array = { version = "58.4.1", default-features = false }
 arrow-buffer = { version = "58.4.1", default-features = false }
 arrow-schema = { version = "58.4.1", default-features = false }
 arrow-ipc = { version = "58.4.1", default-features = false, features = ["lz4", "zstd"] }
+parquet = { version = "58.4.1", default-features = false, features = ["arrow", "flate2-zlib-rs", "lz4", "snap", "zstd"] }
 proptest = "1"
 
 # Internal workspace crates
@@ -126,6 +128,7 @@ beam_fluent = { package = "apache-beam-fluent", path = "beam/fluent", version = 
 beam_harness = { package = "apache-beam-harness", path = "beam/harness", version = "2.79.0-SNAPSHOT" }
 beam_io_file = { package = "apache-beam-io-file", path = "beam/io/file", version = "2.79.0-SNAPSHOT" }
 beam_io_arrow = { package = "apache-beam-io-arrow", path = "beam/io/arrow", version = "2.79.0-SNAPSHOT" }
+beam_io_parquet = { package = "apache-beam-io-parquet", path = "beam/io/parquet", version = "2.79.0-SNAPSHOT" }
 beam_runner_prism = { package = "apache-beam-runner-prism", path = "beam/runners/prism", version = "2.79.0-SNAPSHOT" }
 beam_testing = { package = "apache-beam-testing", path = "beam/testing", version = "2.79.0-SNAPSHOT" }
 beam_test_utils = { package = "apache-beam-test-utils", path = "beam/test-utils", version = "2.79.0-SNAPSHOT" }
