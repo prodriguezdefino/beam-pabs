@@ -1,4 +1,3 @@
-#![allow(dead_code, reason = "used by user state in the next commit")]
 /*
  * Licensed to the Apache Software Foundation (ASF) under one
  * or more contributor license agreements.  See the NOTICE file

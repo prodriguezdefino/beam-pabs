@@ -20,6 +20,7 @@
 //! The reader of the side inputs of one bundle.
 
 use std::borrow::Cow;
+use std::iter;
 use std::sync::{Arc, OnceLock};
 
 use beam::internals::{SideInputElements, SideInputError, SideInputReader, SingletonBytes};
@@ -34,8 +35,14 @@ use super::memo::{MemoBudget, MemoSlot};
 use super::specs::{CellKind, SideInputMeta, SideInputSpecs};
 use crate::state::cache::StateCache;
 use crate::state::channel::StateChannel;
-use crate::state::framing::RunnerFraming;
+use crate::state::framing::{PagedElementBuffer, RunnerFraming};
 use crate::state::tables::{FastHashMap, StateCellKey, StateCellRef};
+
+enum LoadedCell<'a> {
+    Single(Bytes),
+    Multi(ElementFramingIterator<'a>),
+    LoadErr(SideInputError),
+}
 
 /// Reads the side inputs of one bundle from the runner, and caches their pages.
 pub struct FnApiSideInputReader {
@@ -122,6 +129,47 @@ impl FnApiSideInputReader {
         })
     }
 
+    /// Loads the first page of `cell` from the memo, cache, or runner. Returns a single-page
+    /// buffer when the cell fits in one page, or a multi-page iterator when more pages follow.
+    fn load_first_page<'a>(
+        &'a self,
+        index: usize,
+        tag: &'a str,
+        cell: StateCellRef<'_>,
+        kind: CellKind,
+        framing: &'a RunnerFraming,
+    ) -> Result<LoadedCell<'a>, SideInputError> {
+        let (transform_id, state_id, window, key) = cell;
+        let memo = self.memos.get(index);
+        if let Some(data) = memo.and_then(|memo| memo.recall(kind, window, key)) {
+            return Ok(LoadedCell::Single(data));
+        }
+        let mut pages = self.page_iterator(index, tag, kind)?;
+        let mut owned = None;
+        match pages.load(cell, &mut owned, &Bytes::new()) {
+            Ok((data, None)) => {
+                if let Some(memo) = memo {
+                    memo.remember(kind, window, key, &data, &self.memo_bytes);
+                }
+                Ok(LoadedCell::Single(data))
+            }
+            Ok((data, Some(token))) => {
+                let cell = owned.unwrap_or_else(|| {
+                    Arc::new(StateCellKey::new(transform_id, state_id, window, key))
+                });
+                pages.first = Some(Ok(data));
+                pages.rest = Some((cell, token));
+                Ok(LoadedCell::Multi(ElementFramingIterator {
+                    pages,
+                    framing,
+                    buffer: PagedElementBuffer::default(),
+                    tag,
+                }))
+            }
+            Err(err) => Ok(LoadedCell::LoadErr(err)),
+        }
+    }
+
     /// Starts a read of one side input cell. The first page comes from the memo, the cache
     /// or the runner at once, so a cell of one cached page needs no owned key. Later pages
     /// come when the iterator reaches them.
@@ -134,50 +182,14 @@ impl FnApiSideInputReader {
         framing: &'a RunnerFraming,
     ) -> Result<SideInputElements<'a>, SideInputError> {
         let tag = meta.side_input_id.as_str();
-        let (transform_id, state_id, window, key) = cell;
-        let memo = self.memos.get(index);
-        if let Some(data) = memo.and_then(|memo| memo.recall(kind, window, key)) {
-            return Ok(Box::new(SinglePageFramingIterator {
+        match self.load_first_page(index, tag, cell, kind, framing)? {
+            LoadedCell::Single(buffer) => Ok(Box::new(SinglePageFramingIterator {
                 framing,
-                buffer: data,
+                buffer,
                 tag,
-            }));
-        }
-        let mut pages = self.page_iterator(index, tag, kind)?;
-        let mut owned = None;
-        match pages.load(cell, &mut owned, &Bytes::new()) {
-            Ok((data, None)) => {
-                if let Some(memo) = memo {
-                    memo.remember(kind, window, key, &data, &self.memo_bytes);
-                }
-                Ok(Box::new(SinglePageFramingIterator {
-                    framing,
-                    buffer: data,
-                    tag,
-                }))
-            }
-            Ok((data, Some(token))) => {
-                let cell = owned.unwrap_or_else(|| {
-                    Arc::new(StateCellKey::new(transform_id, state_id, window, key))
-                });
-                pages.first = Some(Ok(data));
-                pages.rest = Some((cell, token));
-                Ok(Box::new(ElementFramingIterator {
-                    pages,
-                    framing,
-                    buffer: Bytes::new(),
-                    tag,
-                }))
-            }
-            Err(err) => {
-                pages.first = Some(Err(err));
-                Ok(Box::new(ElementFramingIterator {
-                    pages,
-                    framing,
-                    buffer: Bytes::new(),
-                    tag,
-                }))
-            }
+            })),
+            LoadedCell::Multi(iter) => Ok(Box::new(iter)),
+            LoadedCell::LoadErr(err) => Ok(Box::new(iter::once(Err(err)))),
         }
     }
 }
@@ -264,49 +276,25 @@ impl SideInputReader for FnApiSideInputReader {
             .specs
             .resolve((!transform_id.is_empty()).then_some(transform_id), tag)?;
         let side_tag = meta.side_input_id.as_str();
-        let memo = self.memos.get(index);
-        if let Some(page) = memo.and_then(|memo| memo.recall(CellKind::Iterable, window_bytes, &[]))
-        {
-            return parse_singleton_page(&page, &meta.elem_framing, side_tag);
-        }
-        let mut pages = self.page_iterator(index, side_tag, CellKind::Iterable)?;
         let cell: StateCellRef<'_> = (&meta.transform_id, &meta.side_input_id, window_bytes, &[]);
-        let mut owned = None;
-        let (page, next_token) = pages.load(cell, &mut owned, &Bytes::new())?;
-        let Some(token) = next_token else {
-            if let Some(memo) = memo {
-                memo.remember(
-                    CellKind::Iterable,
-                    window_bytes,
-                    &[],
-                    &page,
-                    &self.memo_bytes,
-                );
+        match self.load_first_page(
+            index,
+            side_tag,
+            cell,
+            CellKind::Iterable,
+            &meta.elem_framing,
+        )? {
+            LoadedCell::Single(page) => parse_singleton_page(&page, &meta.elem_framing, side_tag),
+            LoadedCell::Multi(mut iter) => {
+                let Some(first) = iter.next().transpose()? else {
+                    return Ok(SingletonBytes::Empty);
+                };
+                match iter.next().transpose()? {
+                    Some(_) => Ok(SingletonBytes::Multiple),
+                    None => Ok(SingletonBytes::One(first)),
+                }
             }
-            return parse_singleton_page(&page, &meta.elem_framing, side_tag);
-        };
-        let cell = owned.unwrap_or_else(|| {
-            Arc::new(StateCellKey::new(
-                &meta.transform_id,
-                &meta.side_input_id,
-                window_bytes,
-                &[],
-            ))
-        });
-        pages.first = Some(Ok(page));
-        pages.rest = Some((cell, token));
-        let mut iter = ElementFramingIterator {
-            pages,
-            framing: &meta.elem_framing,
-            buffer: Bytes::new(),
-            tag: side_tag,
-        };
-        let Some(first) = iter.next().transpose()? else {
-            return Ok(SingletonBytes::Empty);
-        };
-        match iter.next().transpose()? {
-            Some(_) => Ok(SingletonBytes::Multiple),
-            None => Ok(SingletonBytes::One(first)),
+            LoadedCell::LoadErr(err) => Err(err),
         }
     }
 
