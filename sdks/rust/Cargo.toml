@@ -24,6 +24,7 @@ members = [
     "beam/core",
     "beam/fluent",
     "beam/io/file",
+    "beam/io/tfrecord",
     "beam/test-utils",
     "beam/harness",
     "beam/runners/prism",
@@ -100,6 +101,8 @@ globset = "0.4"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 snap = "1.1"
 zstd = { version = "0.14", default-features = false }
+# Masked CRC32C of TFRecord framing.
+crc32c = "0.6"
 foldhash = "0.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
@@ -111,6 +114,7 @@ quote = "1.0"
 syn = { version = "3", features = ["full"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
+tempfile = "3"
 proptest = "1"
 
 # Internal workspace crates
@@ -120,6 +124,7 @@ beam_model = { package = "apache-beam-model", path = "beam/model", version = "2.
 beam_fluent = { package = "apache-beam-fluent", path = "beam/fluent", version = "2.79.0-SNAPSHOT" }
 beam_harness = { package = "apache-beam-harness", path = "beam/harness", version = "2.79.0-SNAPSHOT" }
 beam_io_file = { package = "apache-beam-io-file", path = "beam/io/file", version = "2.79.0-SNAPSHOT" }
+beam_io_tfrecord = { package = "apache-beam-io-tfrecord", path = "beam/io/tfrecord", version = "2.79.0-SNAPSHOT" }
 beam_runner_prism = { package = "apache-beam-runner-prism", path = "beam/runners/prism", version = "2.79.0-SNAPSHOT" }
 beam_testing = { package = "apache-beam-testing", path = "beam/testing", version = "2.79.0-SNAPSHOT" }
 beam_test_utils = { package = "apache-beam-test-utils", path = "beam/test-utils", version = "2.79.0-SNAPSHOT" }

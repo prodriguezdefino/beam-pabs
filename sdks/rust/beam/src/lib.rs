@@ -73,6 +73,10 @@ pub use beam_testing as testing;
 pub mod io {
     #[cfg(feature = "io-file")]
     pub use beam_io_file as file;
+
+    /// TFRecord I/O. The transforms are in `beam::io::tfrecord::tfrecordio`.
+    #[cfg(feature = "tfrecord")]
+    pub use beam_io_tfrecord as tfrecord;
 }
 
 pub mod runners {
