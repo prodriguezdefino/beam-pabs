@@ -34,9 +34,6 @@ use sha2::{Digest as _, Sha256};
 /// Errors that can occur during artifact staging.
 #[derive(Error, Debug)]
 pub enum StagingError {
-    #[error("Invalid GCS URI: {0}")]
-    InvalidUri(String),
-
     #[error("I/O error reading local artifact: {0}")]
     Io(#[from] std::io::Error),
 
@@ -212,7 +209,6 @@ fn worker_binary_uri(staging_location: &str, hash: &str) -> String {
 
 /// Returns `(worker_gcs_uri, sha256_hash)` where [`stage_worker_binary`] stages
 /// `binary_path`, without an upload.
-#[expect(dead_code, reason = "the runner in the next commit uses it")]
 pub(crate) fn locate_worker_binary(
     staging_location: &str,
     binary_path: &Path,
