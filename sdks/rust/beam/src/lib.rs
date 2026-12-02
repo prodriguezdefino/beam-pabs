@@ -73,6 +73,10 @@ pub use beam_testing as testing;
 pub mod io {
     #[cfg(feature = "io-file")]
     pub use beam_io_file as file;
+
+    /// Beam schema and `Row` bridge to JSON: `beam::io::json::JsonReader` and `write_json`.
+    #[cfg(feature = "json")]
+    pub use beam_io_json as json;
 }
 
 pub mod runners {
