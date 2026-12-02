@@ -138,6 +138,7 @@ dependencies = [
  "moka",
  "prost",
  "prost-types",
+ "serde",
  "thiserror",
  "tokio",
  "tokio-stream",
