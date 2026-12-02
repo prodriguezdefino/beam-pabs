@@ -22,6 +22,12 @@
 //! The only public path for these items. Pipeline code does not need them.
 
 use std::collections::HashMap;
+use std::sync::MutexGuard;
+
+use crate::pipeline::Pipeline;
+use crate::values::{IsBounded, PCollection};
+
+pub use crate::values::SideInputKind;
 
 /// A foldhash `HashMap` for tables hashed per element. Crate-private, so public APIs
 /// keep the standard `HashMap` and foldhash stays out of the SDK's semver surface.
@@ -37,3 +43,117 @@ pub use crate::metrics::system::{
     data_channel_read_index, element_count, finish_bundle_msecs, process_bundle_msecs,
     sampled_byte_size, start_bundle_msecs, total_msecs, work_completed, work_remaining,
 };
+pub use crate::pipeline::graph::PipelineInner;
+
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for crate::pipeline::Pipeline {}
+}
+
+/// Runner and harness plumbing for pipeline graph inspection and low-level primitive
+/// registration; not part of the pipeline-author API.
+pub trait PipelineInternals: sealed::Sealed {
+    /// Acquires a lock on the pipeline's internal graph representation.
+    fn lock(&self) -> MutexGuard<'_, PipelineInner>;
+
+    /// Returns `name` in the innermost name scope (`Outer/Inner`) and reserves it.
+    fn unique_transform_name(&self, name: &str) -> String;
+
+    /// Adds a PCollection to the pipeline graph.
+    fn add_pcollection<T: 'static>(
+        &self,
+        name: &str,
+        coder_id: &str,
+        is_bounded: IsBounded,
+    ) -> PCollection<T>;
+
+    /// Adds a PCollection with a specified windowing strategy to the pipeline graph.
+    fn add_pcollection_with_windowing<T: 'static>(
+        &self,
+        name: &str,
+        coder_id: &str,
+        is_bounded: IsBounded,
+        windowing_strategy_id: &str,
+    ) -> PCollection<T>;
+
+    /// Adds a primitive transform. `resolved_name` comes from
+    /// [`unique_transform_name`](Self::unique_transform_name).
+    fn add_transform(
+        &self,
+        resolved_name: &str,
+        urn: &str,
+        payload: Vec<u8>,
+        inputs: HashMap<String, String>,
+        outputs: HashMap<String, String>,
+    ) -> String;
+
+    /// Adds a composite transform with `subtransforms` as its children.
+    fn add_composite_transform(
+        &self,
+        resolved_name: &str,
+        urn: Option<&str>,
+        payload: Vec<u8>,
+        inputs: HashMap<String, String>,
+        outputs: HashMap<String, String>,
+        subtransforms: Vec<String>,
+    ) -> String;
+
+    /// Finds the ID of the primitive transform that produces `pcollection_id`.
+    fn producer_transform_id(&self, pcollection_id: &str) -> Option<String>;
+}
+
+impl PipelineInternals for Pipeline {
+    fn lock(&self) -> MutexGuard<'_, PipelineInner> {
+        self.lock()
+    }
+
+    fn unique_transform_name(&self, name: &str) -> String {
+        self.unique_transform_name(name)
+    }
+
+    fn add_pcollection<T: 'static>(
+        &self,
+        name: &str,
+        coder_id: &str,
+        is_bounded: IsBounded,
+    ) -> PCollection<T> {
+        self.add_pcollection(name, coder_id, is_bounded)
+    }
+
+    fn add_pcollection_with_windowing<T: 'static>(
+        &self,
+        name: &str,
+        coder_id: &str,
+        is_bounded: IsBounded,
+        windowing_strategy_id: &str,
+    ) -> PCollection<T> {
+        self.add_pcollection_with_windowing(name, coder_id, is_bounded, windowing_strategy_id)
+    }
+
+    fn add_transform(
+        &self,
+        resolved_name: &str,
+        urn: &str,
+        payload: Vec<u8>,
+        inputs: HashMap<String, String>,
+        outputs: HashMap<String, String>,
+    ) -> String {
+        self.add_transform(resolved_name, urn, payload, inputs, outputs)
+    }
+
+    fn add_composite_transform(
+        &self,
+        resolved_name: &str,
+        urn: Option<&str>,
+        payload: Vec<u8>,
+        inputs: HashMap<String, String>,
+        outputs: HashMap<String, String>,
+        subtransforms: Vec<String>,
+    ) -> String {
+        self.add_composite_transform(resolved_name, urn, payload, inputs, outputs, subtransforms)
+    }
+
+    fn producer_transform_id(&self, pcollection_id: &str) -> Option<String> {
+        self.producer_transform_id(pcollection_id)
+    }
+}
