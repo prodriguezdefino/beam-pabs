@@ -17,4 +17,8 @@
  * under the License.
  */
 
+#[path = "../common/bundle.rs"]
+mod common;
+
 mod chain_internals_test;
+mod row_framing_test;
