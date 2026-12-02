@@ -24,7 +24,7 @@ use beam_core::coders::{
     RowCoder, VarIntCoder, extract_row_schema,
 };
 use beam_core::pipeline::Pipeline;
-use beam_core::schema::{FieldType, FieldValue, Row, Schema, TypeInfo};
+use beam_core::schema::{Field, FieldType, FieldValue, Row, Schema, TypeInfo};
 
 #[test]
 fn test_row_coder_all_primitive_types_roundtrip() {
@@ -298,7 +298,7 @@ fn a_bitmask_shorter_than_the_field_count_leaves_the_rest_non_null() {
     // Absent bits are treated as 0 (non-null).
     let schema = Arc::new(Schema::new(
         (0..9)
-            .map(|i| beam_core::schema::Field::nullable(format!("f{i}"), FieldType::int32()))
+            .map(|i| Field::nullable(format!("f{i}"), FieldType::int32()))
             .collect(),
     ));
     let mut wire = vec![0x09, 0x01, 0x01]; // one bitmask byte: field 0 is null
@@ -518,8 +518,82 @@ fn chunked_iterables_decode_and_skip_in_rows_and_derived_structs() {
 }
 
 #[test]
+fn a_by_name_decode_skips_writer_rows_arrays_and_maps() {
+    let point = Arc::new(
+        Schema::builder()
+            .field("x", FieldType::int32())
+            .nullable_field("label", FieldType::string())
+            .build(),
+    );
+    let writer = Arc::new(
+        Schema::builder()
+            .field("point", FieldType::row(Arc::clone(&point)))
+            .field(
+                "points",
+                FieldType::array(FieldType::row(Arc::clone(&point)).with_nullable(true)),
+            )
+            .field(
+                "scores",
+                FieldType::map(
+                    FieldType::string(),
+                    FieldType::array(FieldType::int64()).with_nullable(true),
+                ),
+            )
+            .nullable_field("absent", FieldType::row(Arc::clone(&point)))
+            .field("tail", FieldType::int64())
+            .build(),
+    );
+    let point_row = |x: i32, label: Option<&str>| {
+        let values = vec![
+            Some(FieldValue::Int32(x)),
+            label.map(|l| FieldValue::String(l.to_string())),
+        ];
+        Some(FieldValue::Row(
+            Row::new(Arc::clone(&point), values).unwrap(),
+        ))
+    };
+    let scores = vec![
+        (
+            FieldValue::String("k".to_string()),
+            Some(FieldValue::Array(vec![
+                Some(FieldValue::Int64(4)),
+                Some(FieldValue::Int64(5)),
+            ])),
+        ),
+        (FieldValue::String("none".to_string()), None),
+    ];
+    let row = Row::new(
+        Arc::clone(&writer),
+        vec![
+            point_row(1, Some("a")),
+            Some(FieldValue::Array(vec![
+                point_row(2, None),
+                None,
+                point_row(3, Some("c")),
+            ])),
+            Some(FieldValue::Map(scores)),
+            None,
+            Some(FieldValue::Int64(99)),
+        ],
+    )
+    .unwrap();
+    let mut wire = Vec::new();
+    RowCoder::encode_row(&row, &mut wire).unwrap();
+
+    let mut cursor = wire.as_slice();
+    RowCoder::skip_row(&writer, &mut cursor).expect("row skips");
+    assert!(cursor.is_empty());
+
+    let mut cache = FieldMapCache::new();
+    let mapped: TailOnly = cache
+        .decode(&wire, Some(&writer), None)
+        .expect("mapped decode skips the nested fields");
+    assert_eq!(mapped, TailOnly { tail: 99 });
+}
+
+#[test]
 fn row_element_at_the_end_of_a_pair_keeps_its_bytes() {
-    use beam_core::schema::{Field, RowElement};
+    use beam_core::schema::RowElement;
 
     let schema = Arc::new(Schema::new(vec![Field::new("name", FieldType::string())]));
     let row = Row::new(schema, vec![Some(FieldValue::String("a".to_string()))]).unwrap();
@@ -554,4 +628,23 @@ fn row_int32_uses_zero_extended_32_bit_varint() {
         let decoded = RowCoder::decode_row(&schema, &mut wire.as_slice()).unwrap();
         assert_eq!(decoded.get_i32("n").unwrap(), Some(value));
     }
+}
+
+#[test]
+fn invalid_nullable_array_presence_byte_returns_format_error() {
+    let schema = Arc::new(
+        Schema::builder()
+            .field(
+                "items",
+                FieldType::array(FieldType::int64().with_nullable(true)),
+            )
+            .build(),
+    );
+    // Header (1 field, 0 null-bitmap bytes), array count = 1 (BE i32), invalid presence byte 2.
+    let wire = [0x01u8, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02];
+    let err = RowCoder::decode_row(&schema, &mut wire.as_slice()).unwrap_err();
+    assert!(
+        matches!(err, CoderError::Format(ref msg) if msg.contains("Invalid nullable presence byte: 2")),
+        "expected CoderError::Format, got {err:?}"
+    );
 }

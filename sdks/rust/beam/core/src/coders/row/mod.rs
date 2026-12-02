@@ -42,6 +42,7 @@ pub use element::{RowElementCoder, RowStructCoder};
 pub(crate) use encode::encode_field_value;
 pub(crate) use plan::RowPlan;
 pub use skip::skip_field_value;
+pub(crate) use skip::{FieldWire, field_wire};
 pub use walk::{RowOps, RowVisitor, RowWalk, WireValue};
 
 use std::io::{self, Error as IoError, ErrorKind};
