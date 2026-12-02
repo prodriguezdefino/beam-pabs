@@ -94,5 +94,13 @@ harness = false
 name = "combine"
 harness = false
 
+[[bench]]
+name = "side_input"
+harness = false
+
+[[bench]]
+name = "state_cache"
+harness = false
+
 [lints]
 workspace = true
