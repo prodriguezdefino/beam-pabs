@@ -56,25 +56,46 @@ const URN_MANAGED: &str = "beam:transform:managed:v1";
 /// Renders a field type such as `ARRAY<STRING>?` (`?` = nullable), to compare schemas with
 /// literal fixtures without depending on IDs.
 pub fn type_str(ft: &FieldType) -> String {
-    let base = match &ft.type_info {
-        TypeInfo::Atomic(a) => a.to_string(),
-        TypeInfo::Array(e) => format!("ARRAY<{}>", type_str(e)),
-        TypeInfo::Iterable(e) => format!("ITERABLE<{}>", type_str(e)),
-        TypeInfo::Map(k, v) => format!("MAP<{}, {}>", type_str(k), type_str(v)),
-        TypeInfo::Row(s) => format!(
-            "ROW<{}>",
-            s.fields
-                .iter()
-                .map(|f| format!("{}: {}", f.name, type_str(&f.field_type)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        TypeInfo::Logical { urn, .. } => format!("LOGICAL<{urn}>"),
-    };
+    format_field_type(ft, false)
+}
+
+pub(crate) fn format_field_type(ft: &FieldType, sort_row_fields: bool) -> String {
+    let base = format_type_info(&ft.type_info, sort_row_fields);
     if ft.nullable {
         format!("{base}?")
     } else {
         base
+    }
+}
+
+pub(crate) fn format_type_info(type_info: &TypeInfo, sort_row_fields: bool) -> String {
+    match type_info {
+        TypeInfo::Atomic(a) => a.to_string(),
+        TypeInfo::Array(e) => format!("ARRAY<{}>", format_field_type(e, sort_row_fields)),
+        TypeInfo::Iterable(e) => format!("ITERABLE<{}>", format_field_type(e, sort_row_fields)),
+        TypeInfo::Map(k, v) => format!(
+            "MAP<{}, {}>",
+            format_field_type(k, sort_row_fields),
+            format_field_type(v, sort_row_fields)
+        ),
+        TypeInfo::Row(s) => {
+            let mut fields: Vec<String> = s
+                .fields
+                .iter()
+                .map(|f| {
+                    format!(
+                        "{}: {}",
+                        f.name,
+                        format_field_type(&f.field_type, sort_row_fields)
+                    )
+                })
+                .collect();
+            if sort_row_fields {
+                fields.sort();
+            }
+            format!("ROW<{}>", fields.join(", "))
+        }
+        TypeInfo::Logical { urn, .. } => format!("LOGICAL<{urn}>"),
     }
 }
 

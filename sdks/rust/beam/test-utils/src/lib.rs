@@ -26,6 +26,7 @@
     reason = "test-support crate; a failure fails the test"
 )]
 
+pub mod managed_schema;
 pub(crate) mod timeout;
 pub mod xlang;
 

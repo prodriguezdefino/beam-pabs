@@ -36,6 +36,7 @@ beam = { package = "apache-beam-core", path = "../core", version = "2.79.0-SNAPS
 beam_io_file = { workspace = true }
 beam_model = { workspace = true }
 prost = { workspace = true }
+serde-saphyr = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 tokio-stream = { workspace = true }
