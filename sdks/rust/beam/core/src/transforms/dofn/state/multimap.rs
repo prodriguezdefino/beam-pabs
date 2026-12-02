@@ -25,14 +25,16 @@ use std::sync::Arc;
 use beam_model::pipeline as proto;
 
 use super::backend::UserStateBackend;
-use super::{AnyStateSpec, StateId, check_row_schema, state_spec};
-use crate::coders::DefaultCoder;
+use super::{AnyStateSpec, StateId, StateIter, check_row_schema, state_spec};
+use crate::coders::{DecodeContext, DefaultCoder};
 use crate::pipeline::Pipeline;
 use crate::pipeline::constants::URN_USER_STATE_MULTIMAP;
 
+/// Number of multimap entry GET requests kept in flight ahead when reading all entries.
+const ENTRIES_PREFETCH_WINDOW: usize = 16;
+
 /// Specification for a multimap user state cell: each key holds a list of values.
 #[derive(Clone, Debug)]
-#[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
 pub(crate) struct MultimapStateSpec<K, V> {
     name: String,
     _marker: PhantomData<(K, V)>,
@@ -40,7 +42,6 @@ pub(crate) struct MultimapStateSpec<K, V> {
 
 impl<K: DefaultCoder, V: DefaultCoder> MultimapStateSpec<K, V> {
     /// Creates a multimap state specification with the given unique state ID.
-    #[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
     pub(crate) fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -119,7 +120,7 @@ impl<K: DefaultCoder, V: DefaultCoder> MultimapState<K, V> {
         self.get_encoded(&self.encode_key(map_key)?)?
             .into_iter()
             .map(|bytes| {
-                crate::coders::DecodeContext::from_optional_schema(schema)
+                DecodeContext::from_optional_schema(schema)
                     .decode_bytes::<V>(&bytes)
                     .map_err(|e| {
                         crate::Error::from(e).context(format!(
@@ -129,6 +130,29 @@ impl<K: DefaultCoder, V: DefaultCoder> MultimapState<K, V> {
                     })
             })
             .collect()
+    }
+
+    /// Streams the values of `map_key` lazily, page by page.
+    pub fn get_iter(&self, map_key: &K) -> crate::Result<StateIter<'_, V>> {
+        let key_bytes = self.encode_key(map_key)?;
+        let bytes =
+            self.backend
+                .iter_map_state(&self.state_id, &self.window, &self.key, &key_bytes)?;
+        let schema = self.backend.state_schema(&self.state_id);
+        Ok(StateIter::new(
+            bytes,
+            schema,
+            &self.state_id,
+            "multimap state value",
+        ))
+    }
+
+    /// Starts fetching the values of `map_key` in the background before a later `get`.
+    pub fn read_later(&self, map_key: &K) -> crate::Result {
+        let key_bytes = self.encode_key(map_key)?;
+        Ok(self
+            .backend
+            .prefetch_map_state(&self.state_id, &self.window, &self.key, &key_bytes)?)
     }
 
     /// Adds `value` to the values of `map_key`. Earlier values stay.
@@ -167,9 +191,13 @@ impl<K: DefaultCoder, V: DefaultCoder> MultimapState<K, V> {
             .remove_map_key(&self.state_id, &self.window, &self.key, &key_bytes)?)
     }
 
-    /// Returns `true` if `map_key` has at least one value. Does not decode the values.
+    /// Returns `true` if `map_key` has at least one value. Stops at the first value.
     pub fn contains_key(&self, map_key: &K) -> crate::Result<bool> {
-        Ok(!self.get_encoded(&self.encode_key(map_key)?)?.is_empty())
+        let key_bytes = self.encode_key(map_key)?;
+        let mut iter =
+            self.backend
+                .iter_map_state(&self.state_id, &self.window, &self.key, &key_bytes)?;
+        Ok(iter.next().transpose()?.is_some())
     }
 
     /// Removes all keys and values.
@@ -186,7 +214,7 @@ impl<K: DefaultCoder, V: DefaultCoder> MultimapState<K, V> {
             .get_map_keys(&self.state_id, &self.window, &self.key)?
             .into_iter()
             .map(|bytes| {
-                crate::coders::DecodeContext::from_optional_schema(schema)
+                DecodeContext::from_optional_schema(schema)
                     .decode_bytes::<K>(&bytes)
                     .map_err(|e| {
                         crate::Error::from(e).context(format!(
@@ -198,16 +226,72 @@ impl<K: DefaultCoder, V: DefaultCoder> MultimapState<K, V> {
             .collect()
     }
 
-    /// Returns each key that has values, with its values. Reads one key after the other.
+    /// Streams all keys in the cell lazily, page by page.
+    pub fn keys_iter(&self) -> crate::Result<StateIter<'_, K>> {
+        let bytes = self
+            .backend
+            .iter_map_keys(&self.state_id, &self.window, &self.key)?;
+        let schema = self.backend.map_key_schema(&self.state_id);
+        Ok(StateIter::new(
+            bytes,
+            schema,
+            &self.state_id,
+            "multimap state key",
+        ))
+    }
+
+    /// Starts fetching the keys of this cell in the background before a later read.
+    pub fn keys_read_later(&self) -> crate::Result {
+        Ok(self
+            .backend
+            .prefetch_map_keys(&self.state_id, &self.window, &self.key)?)
+    }
+
+    /// Returns each key that has values, with its values. Pipelines entry lookups ahead.
     pub fn entries(&self) -> crate::Result<Vec<(K, Vec<V>)>> {
-        self.keys()?
-            .into_iter()
-            .filter_map(|k| match self.get(&k) {
-                Ok(values) if values.is_empty() => None,
-                Ok(values) => Some(Ok((k, values))),
-                Err(e) => Some(Err(e)),
-            })
-            .collect()
+        let raw_keys = self
+            .backend
+            .get_map_keys(&self.state_id, &self.window, &self.key)?;
+        for key_bytes in raw_keys.iter().take(ENTRIES_PREFETCH_WINDOW) {
+            self.backend
+                .prefetch_map_state(&self.state_id, &self.window, &self.key, key_bytes)?;
+        }
+        let key_schema = self.backend.map_key_schema(&self.state_id);
+        let val_schema = self.backend.state_schema(&self.state_id);
+        let mut out = Vec::with_capacity(raw_keys.len());
+        for (index, key_bytes) in raw_keys.iter().enumerate() {
+            if let Some(ahead) = raw_keys.get(index + ENTRIES_PREFETCH_WINDOW) {
+                self.backend
+                    .prefetch_map_state(&self.state_id, &self.window, &self.key, ahead)?;
+            }
+            let raw_values = self.get_encoded(key_bytes)?;
+            if raw_values.is_empty() {
+                continue;
+            }
+            let k = DecodeContext::from_optional_schema(key_schema)
+                .decode_bytes::<K>(key_bytes)
+                .map_err(|e| {
+                    crate::Error::from(e).context(format!(
+                        "Failed to decode multimap state key for '{}'",
+                        self.state_id
+                    ))
+                })?;
+            let values = raw_values
+                .into_iter()
+                .map(|bytes| {
+                    DecodeContext::from_optional_schema(val_schema)
+                        .decode_bytes::<V>(&bytes)
+                        .map_err(|e| {
+                            crate::Error::from(e).context(format!(
+                                "Failed to decode multimap state value for '{}'",
+                                self.state_id
+                            ))
+                        })
+                })
+                .collect::<crate::Result<Vec<V>>>()?;
+            out.push((k, values));
+        }
+        Ok(out)
     }
 
     fn encode_key(&self, map_key: &K) -> crate::Result<Vec<u8>> {

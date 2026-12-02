@@ -24,14 +24,13 @@ use std::marker::PhantomData;
 use beam_model::pipeline as proto;
 
 use super::map::MapState;
-use super::{AnyStateSpec, state_spec};
+use super::{AnyStateSpec, StateIter, state_spec};
 use crate::coders::DefaultCoder;
 use crate::pipeline::Pipeline;
 use crate::pipeline::constants::URN_USER_STATE_MULTIMAP;
 
 /// Specification for a unique-element set user state cell.
 #[derive(Clone, Debug)]
-#[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
 pub(crate) struct SetStateSpec<T> {
     name: String,
     _marker: PhantomData<T>,
@@ -39,7 +38,6 @@ pub(crate) struct SetStateSpec<T> {
 
 impl<T: DefaultCoder> SetStateSpec<T> {
     /// Creates a set state specification with the given unique state ID.
-    #[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
     pub(crate) fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -79,6 +77,11 @@ impl<T: DefaultCoder> SetState<T> {
         self.map.get(value).map(|opt| opt.is_some())
     }
 
+    /// Starts fetching membership of `value` in the background before a later `contains`.
+    pub fn contains_read_later(&self, value: &T) -> crate::Result {
+        self.map.read_later(value)
+    }
+
     pub fn insert(&mut self, value: &T) -> crate::Result {
         self.map.put(value, &())
     }
@@ -101,5 +104,15 @@ impl<T: DefaultCoder> SetState<T> {
     /// Returns all elements in this set.
     pub fn read(&self) -> crate::Result<Vec<T>> {
         self.map.keys()
+    }
+
+    /// Streams all elements in this set lazily, page by page.
+    pub fn iter(&self) -> crate::Result<StateIter<'_, T>> {
+        self.map.keys_iter()
+    }
+
+    /// Starts fetching the elements of this set in the background before a later read.
+    pub fn read_later(&self) -> crate::Result {
+        self.map.keys_read_later()
     }
 }

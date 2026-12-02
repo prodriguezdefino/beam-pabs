@@ -48,7 +48,6 @@ pub struct FinishBundleContext<'a, T> {
 }
 
 impl<'a, T: Outputs> FinishBundleContext<'a, T> {
-    #[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
     pub(crate) fn new(inner: ProcessContext<'a, T>) -> Self {
         Self { inner }
     }

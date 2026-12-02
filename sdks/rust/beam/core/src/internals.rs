@@ -34,6 +34,7 @@ use crate::pipeline::resources::ResourceHints;
 use crate::pipeline::{Pipeline, URN_PAR_DO};
 use crate::values::{IsBounded, PCollection, POutput};
 
+pub use crate::transforms::create::create_handler;
 pub use crate::transforms::dofn::context::{
     BundleFinalizerCollector, HandlerContext, PendingFinalizer, ResidualApplication,
     ResidualCollector,
@@ -50,11 +51,23 @@ pub use crate::transforms::dofn::state::{
 pub use crate::transforms::dofn::timer::{
     TimeDomain, TimerChange, TimerCollector, TimerFamilySpec,
 };
+pub use crate::transforms::dofn::{
+    DoFnHandler, FnRegistration, Registered, StateBinding, StateCell, StateCells, TimerFamilies,
+    build_registered, encode_registered, registered_handler,
+};
 pub use crate::transforms::handler::{
     BundleHandler, ElementSink, HandlerInstance, TransformFn, TypedElement,
 };
 pub use crate::values::SideInputKind;
 pub use crate::windowing::transform::{WindowIntoHandler, window_into_handler_key};
+pub use crate::windowing::window_fn::{decode_window_fn, duration_to_proto};
+#[doc(hidden)]
+pub use inventory;
+
+/// Ceiling for one gRPC message body, in bytes. Beam often exceeds gRPC's 4 MiB default: an
+/// artifact service may return a worker binary as one chunk, and a descriptor grows with
+/// the pipeline.
+pub const MAX_MESSAGE_BYTES: usize = i32::MAX as usize;
 
 /// A foldhash `HashMap` for tables hashed per element. Crate-private, so public APIs
 /// keep the standard `HashMap` and foldhash stays out of the SDK's semver surface.
@@ -64,6 +77,7 @@ pub use crate::coders::display::ElementFormatter;
 pub use crate::metrics::context::MetricsContainer;
 pub use crate::metrics::scope::{
     MetricsScope, TransformMetrics, TransformSelection, process_wide_container,
+    with_running_transform,
 };
 pub use crate::metrics::short_ids::ShortIdCache;
 pub use crate::metrics::system::{
@@ -72,9 +86,9 @@ pub use crate::metrics::system::{
 };
 pub use crate::pipeline::graph::PipelineInner;
 
-/// Adds one primitive `ParDo` to a pipeline's graph and registers its handler. Every `ParDo` in
-/// the SDK, including `ParDo`, goes through this builder. Only the
-/// name, the main input and the handler are required:
+/// Adds one primitive `ParDo` to a pipeline's graph and registers its handler.
+/// Every `ParDo` primitive in the SDK goes through this builder. Only the name from
+/// [`PipelineInternals::primitive_name`], the main input and the handler are required:
 ///
 /// ```
 /// # use beam_core as beam;
@@ -97,9 +111,10 @@ pub use crate::pipeline::graph::PipelineInner;
 /// # let _ = echoed;
 /// ```
 ///
-/// The handler key is the transform's unique name, which the `ParDoPayload` `do_fn` also
-/// carries. The harness resolves handlers from that payload, so the key survives runners
-/// that rename or fuse transforms.
+/// With [`register`](Self::register), the `ParDoPayload` `do_fn` carries the handler key: the
+/// transform's unique name. The harness resolves handlers from that payload, so the key
+/// survives runners that rename or fuse transforms. With [`register_spec`](Self::register_spec),
+/// the `do_fn` holds all that the worker needs to build the handler.
 #[must_use = "a ParDoRegistration does nothing until `register` is called"]
 pub struct ParDoRegistration<'p> {
     pipeline: &'p Pipeline,
@@ -113,6 +128,7 @@ pub struct ParDoRegistration<'p> {
     requests_finalization: bool,
     requires_stable_input: bool,
     requires_time_sorted_input: bool,
+    on_window_expiration: String,
     resource_hints: Option<ResourceHints>,
 }
 
@@ -136,6 +152,7 @@ impl<'p> ParDoRegistration<'p> {
             requests_finalization: false,
             requires_stable_input: false,
             requires_time_sorted_input: false,
+            on_window_expiration: String::new(),
             resource_hints: None,
         }
     }
@@ -207,6 +224,15 @@ impl<'p> ParDoRegistration<'p> {
         self
     }
 
+    /// Names the event-time timer family that the runner fires once per key and window when
+    /// the window expires. Declare the family with
+    /// [`timer_family_specs`](Self::timer_family_specs).
+    /// The pipeline then carries `beam:requirement:pardo:on_window_expiration:v1`.
+    pub fn on_window_expiration(mut self, family: &str) -> Self {
+        self.on_window_expiration = family.to_string();
+        self
+    }
+
     /// Attaches resource hints, merged over any scoped hints. Empty hints are ignored.
     pub fn resource_hints(mut self, hints: ResourceHints) -> Self {
         self.resource_hints = (!hints.is_empty()).then_some(hints);
@@ -215,6 +241,20 @@ impl<'p> ParDoRegistration<'p> {
 
     /// Records the `ParDo`, registers `handler` for it, and returns its transform id.
     pub fn register(self, handler: TransformFn) -> String {
+        let pipeline = self.pipeline;
+        let transform_id = self.add(None);
+        pipeline.register_transform_handler(transform_id.clone(), handler);
+        transform_id
+    }
+
+    /// Records the `ParDo` with `do_fn` as its function spec and returns its transform id.
+    /// The worker builds the handler from `do_fn` alone, so no handler is registered.
+    pub fn register_spec(self, do_fn: proto::FunctionSpec) -> String {
+        self.add(Some(do_fn))
+    }
+
+    /// Adds the transform. Without `do_fn`, the spec is the handler key: the unique name.
+    fn add(self, do_fn: Option<proto::FunctionSpec>) -> String {
         let (side_input_pcolls, side_input_specs): (HashMap<_, _>, HashMap<_, _>) = self
             .side_inputs
             .into_iter()
@@ -224,38 +264,33 @@ impl<'p> ParDoRegistration<'p> {
             .chain(side_input_pcolls)
             .collect();
 
-        let pipeline = self.pipeline;
-        let transform_id = {
-            let mut graph = pipeline.lock();
-            // The handler key goes into the payload: the unique name of the transform.
-            let unique_name = self.name;
-            let payload = proto::ParDoPayload {
-                do_fn: Some(proto::FunctionSpec {
-                    urn: URN_RUST_DOFN.to_string(),
-                    payload: unique_name.as_bytes().to_vec(),
-                }),
-                side_inputs: side_input_specs,
-                state_specs: self.state_specs,
-                timer_family_specs: self.timer_family_specs,
-                restriction_coder_id: self.restriction_coder_id,
-                requests_finalization: self.requests_finalization,
-                requires_stable_input: self.requires_stable_input,
-                requires_time_sorted_input: self.requires_time_sorted_input,
-                ..Default::default()
-            }
-            .encode_to_vec();
-            graph.add_transform_with_hints(
-                &unique_name,
-                URN_PAR_DO,
-                payload,
-                inputs,
-                self.outputs,
-                self.resource_hints.as_ref(),
-            )
-        };
-
-        pipeline.register_transform_handler(transform_id.clone(), handler);
-        transform_id
+        let mut graph = self.pipeline.lock();
+        // The handler key goes into the payload: the unique name of the transform.
+        let unique_name = self.name;
+        let do_fn = do_fn.unwrap_or_else(|| proto::FunctionSpec {
+            urn: URN_RUST_DOFN.to_string(),
+            payload: unique_name.as_bytes().to_vec(),
+        });
+        let payload = proto::ParDoPayload {
+            do_fn: Some(do_fn),
+            side_inputs: side_input_specs,
+            state_specs: self.state_specs,
+            timer_family_specs: self.timer_family_specs,
+            restriction_coder_id: self.restriction_coder_id,
+            requests_finalization: self.requests_finalization,
+            requires_stable_input: self.requires_stable_input,
+            requires_time_sorted_input: self.requires_time_sorted_input,
+            on_window_expiration_timer_family_spec: self.on_window_expiration,
+        }
+        .encode_to_vec();
+        graph.add_transform_with_hints(
+            &unique_name,
+            URN_PAR_DO,
+            payload,
+            inputs,
+            self.outputs,
+            self.resource_hints.as_ref(),
+        )
     }
 }
 

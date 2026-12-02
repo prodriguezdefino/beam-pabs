@@ -25,14 +25,16 @@ use std::sync::Arc;
 use beam_model::pipeline as proto;
 
 use super::backend::UserStateBackend;
-use super::{AnyStateSpec, StateId, check_row_schema, state_spec};
-use crate::coders::DefaultCoder;
+use super::{AnyStateSpec, StateId, StateIter, check_row_schema, state_spec};
+use crate::coders::{DecodeContext, DefaultCoder};
 use crate::pipeline::Pipeline;
 use crate::pipeline::constants::URN_USER_STATE_MULTIMAP;
 
+/// Number of map entry GET requests kept in flight ahead when reading all entries.
+const ENTRIES_PREFETCH_WINDOW: usize = 16;
+
 /// Specification for a key-value map user state cell.
 #[derive(Clone, Debug)]
-#[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
 pub(crate) struct MapStateSpec<K, V> {
     name: String,
     _marker: PhantomData<(K, V)>,
@@ -40,7 +42,6 @@ pub(crate) struct MapStateSpec<K, V> {
 
 impl<K: DefaultCoder, V: DefaultCoder> MapStateSpec<K, V> {
     /// Creates a map state specification with the given unique state ID.
-    #[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
     pub(crate) fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -119,7 +120,7 @@ impl<K: DefaultCoder, V: DefaultCoder> MapState<K, V> {
             .into_iter()
             .last()
             .map(|bytes| {
-                crate::coders::DecodeContext::from_optional_schema(schema)
+                DecodeContext::from_optional_schema(schema)
                     .decode_bytes::<V>(&bytes)
                     .map_err(|e| {
                         crate::Error::from(e).context(format!(
@@ -129,6 +130,17 @@ impl<K: DefaultCoder, V: DefaultCoder> MapState<K, V> {
                     })
             })
             .transpose()
+    }
+
+    /// Starts fetching the value for `map_key` in the background before a later `get`.
+    pub fn read_later(&self, map_key: &K) -> crate::Result {
+        let key_bytes = map_key.encode().map_err(|e| {
+            crate::Error::from(e)
+                .context(format!("Failed to encode map key for '{}'", self.state_id))
+        })?;
+        Ok(self
+            .backend
+            .prefetch_map_state(&self.state_id, &self.window, &self.key, &key_bytes)?)
     }
 
     /// Sets `value` for `map_key` in this map state cell.
@@ -211,7 +223,7 @@ impl<K: DefaultCoder, V: DefaultCoder> MapState<K, V> {
         raw_keys
             .into_iter()
             .map(|bytes| {
-                crate::coders::DecodeContext::from_optional_schema(schema)
+                DecodeContext::from_optional_schema(schema)
                     .decode_bytes::<K>(&bytes)
                     .map_err(|e| {
                         crate::Error::from(e).context(format!(
@@ -223,17 +235,70 @@ impl<K: DefaultCoder, V: DefaultCoder> MapState<K, V> {
             .collect()
     }
 
+    /// Streams all keys in this map state cell lazily, page by page.
+    pub fn keys_iter(&self) -> crate::Result<StateIter<'_, K>> {
+        let bytes = self
+            .backend
+            .iter_map_keys(&self.state_id, &self.window, &self.key)?;
+        let schema = self.backend.map_key_schema(&self.state_id);
+        Ok(StateIter::new(
+            bytes,
+            schema,
+            &self.state_id,
+            "map state key",
+        ))
+    }
+
+    /// Starts fetching the keys of this map state cell in the background before a later read.
+    pub fn keys_read_later(&self) -> crate::Result {
+        Ok(self
+            .backend
+            .prefetch_map_keys(&self.state_id, &self.window, &self.key)?)
+    }
+
     /// Returns all key-value entries in this map state cell.
     ///
-    /// Fetches all keys from the state reader and queries the value for each key sequentially.
+    /// Fetches all keys from the state reader and pipelines entry lookups ahead.
     pub fn entries(&self) -> crate::Result<Vec<(K, V)>> {
-        self.keys()?
-            .into_iter()
-            .filter_map(|k| match self.get(&k) {
-                Ok(Some(v)) => Some(Ok((k, v))),
-                Ok(None) => None,
-                Err(e) => Some(Err(e)),
-            })
-            .collect()
+        let raw_keys = self
+            .backend
+            .get_map_keys(&self.state_id, &self.window, &self.key)?;
+        for key_bytes in raw_keys.iter().take(ENTRIES_PREFETCH_WINDOW) {
+            self.backend
+                .prefetch_map_state(&self.state_id, &self.window, &self.key, key_bytes)?;
+        }
+        let key_schema = self.backend.map_key_schema(&self.state_id);
+        let val_schema = self.backend.state_schema(&self.state_id);
+        let mut out = Vec::with_capacity(raw_keys.len());
+        for (index, key_bytes) in raw_keys.iter().enumerate() {
+            if let Some(ahead) = raw_keys.get(index + ENTRIES_PREFETCH_WINDOW) {
+                self.backend
+                    .prefetch_map_state(&self.state_id, &self.window, &self.key, ahead)?;
+            }
+            let values =
+                self.backend
+                    .get_map_state(&self.state_id, &self.window, &self.key, key_bytes)?;
+            let Some(last) = values.into_iter().last() else {
+                continue;
+            };
+            let k = DecodeContext::from_optional_schema(key_schema)
+                .decode_bytes::<K>(key_bytes)
+                .map_err(|e| {
+                    crate::Error::from(e).context(format!(
+                        "Failed to decode map state key for '{}'",
+                        self.state_id
+                    ))
+                })?;
+            let v = DecodeContext::from_optional_schema(val_schema)
+                .decode_bytes::<V>(&last)
+                .map_err(|e| {
+                    crate::Error::from(e).context(format!(
+                        "Failed to decode map state value for '{}'",
+                        self.state_id
+                    ))
+                })?;
+            out.push((k, v));
+        }
+        Ok(out)
     }
 }

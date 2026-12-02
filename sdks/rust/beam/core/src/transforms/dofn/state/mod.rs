@@ -33,34 +33,31 @@ mod set;
 mod value;
 
 use std::fmt;
+use std::marker::PhantomData;
 use std::ops::Deref;
 use std::sync::Arc;
 
 use beam_model::pipeline as proto;
 
+use crate::coders::{DecodeContext, DefaultCoder};
 use crate::pipeline::Pipeline;
+use crate::schema::Schema;
 
 pub use backend::{StateBytesIter, UserStateBackend, UserStateError};
 pub use bag::BagState;
-#[expect(unused_imports, reason = "StatefulDoFn of the next commit uses it")]
 pub(crate) use bag::BagStateSpec;
 pub use bag_values::{StateBag, StateBagBytesIter, StateBagIter};
 pub use map::MapState;
-#[expect(unused_imports, reason = "StatefulDoFn of the next commit uses it")]
 pub(crate) use map::MapStateSpec;
 pub use multimap::MultimapState;
-#[expect(unused_imports, reason = "StatefulDoFn of the next commit uses it")]
 pub(crate) use multimap::MultimapStateSpec;
 pub use ordered_list::OrderedListState;
-#[expect(unused_imports, reason = "StatefulDoFn of the next commit uses it")]
 pub(crate) use ordered_list::OrderedListStateSpec;
 pub use row_schemas::StateRowSchemas;
 use row_schemas::check_row_schema;
 pub use set::SetState;
-#[expect(unused_imports, reason = "StatefulDoFn of the next commit uses it")]
 pub(crate) use set::SetStateSpec;
 pub use value::ValueState;
-#[expect(unused_imports, reason = "StatefulDoFn of the next commit uses it")]
 pub(crate) use value::ValueStateSpec;
 
 /// Identifier of a bound user state cell: a static literal or a shared owned string.
@@ -108,7 +105,6 @@ pub trait AnyStateSpec: Send + Sync {
     fn register_and_encode(&self, pipeline: &Pipeline) -> proto::StateSpec;
 }
 
-#[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
 fn state_spec(spec: proto::state_spec::Spec, protocol_urn: &str) -> proto::StateSpec {
     proto::StateSpec {
         spec: Some(spec),
@@ -116,5 +112,51 @@ fn state_spec(spec: proto::state_spec::Spec, protocol_urn: &str) -> proto::State
             urn: protocol_urn.to_string(),
             payload: Vec::new(),
         }),
+    }
+}
+
+/// Lazy iterator that decodes elements from a paginated user state cell.
+pub struct StateIter<'a, T> {
+    bytes: StateBytesIter,
+    schema: Option<&'a Arc<Schema>>,
+    state_id: &'a str,
+    label: &'static str,
+    _marker: PhantomData<T>,
+}
+
+impl<'a, T: DefaultCoder> StateIter<'a, T> {
+    pub(crate) fn new(
+        bytes: StateBytesIter,
+        schema: Option<&'a Arc<Schema>>,
+        state_id: &'a str,
+        label: &'static str,
+    ) -> Self {
+        Self {
+            bytes,
+            schema,
+            state_id,
+            label,
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<T: DefaultCoder> Iterator for StateIter<'_, T> {
+    type Item = crate::Result<T>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let raw = match self.bytes.next()? {
+            Ok(bytes) => bytes,
+            Err(err) => return Some(Err(err.into())),
+        };
+        let decoded = DecodeContext::from_optional_schema(self.schema)
+            .decode_bytes::<T>(&raw)
+            .map_err(|e| {
+                crate::Error::from(e).context(format!(
+                    "Failed to decode {} for '{}'",
+                    self.label, self.state_id
+                ))
+            });
+        Some(decoded)
     }
 }

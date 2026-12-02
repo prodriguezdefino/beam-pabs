@@ -93,6 +93,7 @@ impl PipelineInner {
             claimed: false,
             spec: None,
             display_data: Vec::new(),
+            display_data_locked: false,
             annotations: HashMap::new(),
         });
     }
@@ -121,6 +122,7 @@ impl PipelineInner {
             claimed,
             spec,
             display_data,
+            display_data_locked: _,
             annotations,
         } = scope;
         let subtransforms = self.outermost_transforms_from(first_transform);

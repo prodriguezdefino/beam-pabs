@@ -34,7 +34,7 @@ use super::error::PipelineError;
 use super::graph::PipelineInner;
 use super::resources::ResourceHints;
 use super::{ExpansionMode, Pipeline};
-use crate::coders::{CoderRegistry, URN_BYTES, URN_ROW};
+use crate::coders::{CoderRegistry, URN_BYTES, URN_KV, URN_ROW, coder_urn, peel_length_prefixes};
 use crate::options::PipelineOptions;
 use crate::runners::{self, PipelineResult, PipelineRunner, RunnerError};
 use crate::schema::Schema;
@@ -65,10 +65,13 @@ impl Pipeline {
     /// Creates a pipeline configured for `options`: the entry point for pipeline binaries. The
     /// same `main` runs as driver and as worker, and `options` selects the [`ExpansionMode`]
     /// (remote at submission, placeholder in the worker) and the default resource hints.
+    /// Resource hints that do not parse make [`validate`](Self::validate) fail.
     pub fn create(options: &PipelineOptions) -> Self {
-        let p = Self::new()
-            .with_expansion_mode(ExpansionMode::from_options(options))
-            .with_resource_hints(options.resource_hints().unwrap_or_default());
+        let p = Self::new().with_expansion_mode(ExpansionMode::from_options(options));
+        match options.resource_hints() {
+            Ok(hints) => p.set_resource_hints(hints),
+            Err(error) => p.record_invalid_construction(error),
+        }
         p.lock().options = options.clone();
         p
     }
@@ -151,6 +154,25 @@ impl Pipeline {
             .get(coder_id)
             .map(|c| c.component_coder_ids.clone())
             .unwrap_or_default()
+    }
+
+    /// Registers a `beam:coder:kv:v1` coder of `key` and `value`.
+    pub(crate) fn register_kv_coder(&self, key: String, value: String) -> String {
+        self.register_coder(URN_KV, vec![key, value])
+    }
+
+    /// Returns the key and value coders of the registered `beam:coder:kv:v1` coder `coder_id`,
+    /// peeling any outer length-prefix wrappers.
+    pub(crate) fn kv_coder_parts(&self, coder_id: &str) -> Option<(String, String)> {
+        let inner = self.lock();
+        let coder = peel_length_prefixes(
+            inner.components.coders.get(coder_id)?,
+            &inner.components.coders,
+        );
+        match (coder_urn(coder), coder.component_coder_ids.as_slice()) {
+            (URN_KV, [key, value]) => Some((key.clone(), value.clone())),
+            _ => None,
+        }
     }
 
     /// Registers a `WindowingStrategy` and returns its id, reusing an identical registered one.
@@ -322,6 +344,22 @@ impl Pipeline {
         }
     }
 
+    /// Returns true when the innermost open scope already has display data.
+    pub(crate) fn scope_has_display_data(&self) -> bool {
+        self.lock()
+            .name_scopes
+            .last()
+            .is_some_and(|scope| !scope.display_data.is_empty())
+    }
+
+    /// Locks the innermost open scope's display data so an inner `expand_as` transform does
+    /// not append its own items.
+    pub(crate) fn lock_scope_display_data(&self) {
+        if let Some(scope) = self.lock().current_scope_mut() {
+            scope.display_data_locked = true;
+        }
+    }
+
     /// Populates display data on the innermost open scope when `populate` emits any items.
     pub(crate) fn record_scope_display_data(&self, populate: impl FnOnce(&mut DisplayDataBuilder)) {
         let scope = self.scope_name().unwrap_or_default();
@@ -332,6 +370,33 @@ impl Pipeline {
             && let Some(scope) = self.lock().current_scope_mut()
         {
             scope.display_data = items;
+        }
+    }
+
+    /// Appends display data items to the innermost open scope when `owner` claimed that scope
+    /// and no outer wrapper locked its display data.
+    pub(crate) fn append_scope_display_data_for(
+        &self,
+        owner: &str,
+        populate: impl FnOnce(&mut DisplayDataBuilder),
+    ) {
+        let should_append = self
+            .lock()
+            .name_scopes
+            .last()
+            .is_some_and(|scope| scope.name == owner && !scope.display_data_locked);
+        if !should_append {
+            return;
+        }
+        let mut builder = DisplayDataBuilder::with_namespace(owner);
+        populate(&mut builder);
+        let items = builder.into_proto();
+        if !items.is_empty()
+            && let Some(scope) = self.lock().current_scope_mut()
+            && scope.name == owner
+            && !scope.display_data_locked
+        {
+            scope.display_data.extend(items);
         }
     }
 
