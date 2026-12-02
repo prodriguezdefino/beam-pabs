@@ -497,12 +497,6 @@ impl Pipeline {
                         .ok()
                         .and_then(|payload| payload.do_fn)
                         .is_some_and(|do_fn| do_fn.urn == URN_RUST_DOFN),
-                    URN_COMBINE_GROUPED_VALUES => {
-                        proto::CombinePayload::decode(spec.payload.as_slice())
-                            .ok()
-                            .and_then(|payload| payload.combine_fn)
-                            .is_some_and(|combine_fn| combine_fn.urn == URN_RUST_COMBINE_FN)
-                    }
                     _ => false,
                 }
             })
