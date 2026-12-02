@@ -86,7 +86,6 @@ impl RunnerFraming {
 
     /// The framing of the unit value of a set element: the nested encoding of empty bytes.
     /// The set spec names no coder for it.
-    #[expect(dead_code, reason = "user_state in the next commit uses it")]
     pub(crate) fn unit() -> Self {
         const CODER_ID: &str = "unit";
         let bytes = Coder {
@@ -122,7 +121,6 @@ impl RunnerFraming {
     }
 
     /// Appends the runner encoding of the SDK-encoded `value` directly to `out`.
-    #[expect(dead_code, reason = "user_state in the next commit uses it")]
     pub(crate) fn frame_into(&self, value: &[u8], out: &mut Vec<u8>) -> Result<(), String> {
         match (&self.delimiter, &self.nested_rows) {
             (Delimiter::Coder { .. }, None) => {
@@ -195,7 +193,6 @@ impl RunnerFraming {
     }
 
     /// Splits concatenated runner `data` into SDK-encoded values.
-    #[expect(dead_code, reason = "user_state in the next commit uses it")]
     pub(crate) fn split(&self, data: &[u8]) -> Result<Vec<Vec<u8>>, String> {
         let spans = self.split_spans(data)?;
         match &self.nested_rows {
@@ -211,7 +208,6 @@ impl RunnerFraming {
     }
 
     /// Splits concatenated runner `data` into a packed [`StateBag`] of SDK-encoded values.
-    #[expect(dead_code, reason = "user_state in the next commit uses it")]
     pub(crate) fn split_bag(&self, data: Bytes) -> Result<StateBag, String> {
         if data.is_empty() {
             return Ok(StateBag::default());
@@ -244,7 +240,6 @@ impl RunnerFraming {
     }
 
     /// Locates the payload byte range of each runner value in `data`.
-    #[expect(dead_code, reason = "user_state in the next commit uses it")]
     fn split_spans(&self, data: &[u8]) -> Result<Vec<Range<usize>>, String> {
         match &self.delimiter {
             Delimiter::LengthPrefix => split_length_prefixed_spans(data),
@@ -277,7 +272,6 @@ impl RunnerFraming {
 }
 
 /// Locates the payload byte ranges of varint length-prefixed values in `data`.
-#[expect(dead_code, reason = "user_state in the next commit uses it")]
 fn split_length_prefixed_spans(data: &[u8]) -> Result<Vec<Range<usize>>, String> {
     let mut cursor = data;
     std::iter::from_fn(|| {
@@ -300,7 +294,6 @@ fn split_length_prefixed_spans(data: &[u8]) -> Result<Vec<Range<usize>>, String>
 }
 
 /// Locates the byte ranges of values of coder `coder_id`, which `plan` skips.
-#[expect(dead_code, reason = "user_state in the next commit uses it")]
 fn split_with_plan_spans(
     data: &[u8],
     coder_id: &str,

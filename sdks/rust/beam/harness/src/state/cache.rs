@@ -157,10 +157,8 @@ impl<K: Clone + Eq + Hash + Weight, V: Clone + Weight> WeightedCache<K, V> {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum CachedPart {
     /// The elements of a bag or value cell.
-    #[expect(dead_code, reason = "user_state in the next commit uses it")]
     Bag,
     /// The keys and the known entries of a map or set cell.
-    #[expect(dead_code, reason = "user_state in the next commit uses it")]
     Map,
     /// One page of a side input. The bytes are the continuation token of the page.
     SideInputPage(Bytes),
@@ -292,9 +290,7 @@ impl MapSnapshot {
 /// A cached value. Reference-counted storage lets a bundle hold the value without a copy.
 #[derive(Clone, Debug)]
 pub(crate) enum CachedValue {
-    #[expect(dead_code, reason = "user_state in the next commit uses it")]
     Bag(StateBag),
-    #[expect(dead_code, reason = "user_state in the next commit uses it")]
     Map(Arc<MapSnapshot>),
     /// A side input page and the token of the next page.
     Page {
@@ -345,7 +341,6 @@ impl StateCache {
         self.lock().insert(key, value);
     }
 
-    #[expect(dead_code, reason = "user_state in the next commit uses it")]
     pub(crate) fn remove<Q>(&self, key: &Q)
     where
         CacheKey: std::borrow::Borrow<Q>,

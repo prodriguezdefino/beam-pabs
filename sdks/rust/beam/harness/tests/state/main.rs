@@ -23,4 +23,7 @@ mod protocol_specs;
 mod state_mock;
 
 mod side_input_protocol_test;
+mod state_cache_test;
 mod state_channel_test;
+mod state_protocol_test;
+mod user_state_test;

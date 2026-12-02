@@ -51,7 +51,6 @@ impl StateCellKey {
         }
     }
 
-    #[expect(dead_code, reason = "user_state in the next commit uses it")]
     pub(crate) fn bag_state_key(&self) -> StateKey {
         StateKey {
             r#type: Some(state_key::Type::BagUserState(state_key::BagUserState {
@@ -63,7 +62,6 @@ impl StateCellKey {
         }
     }
 
-    #[expect(dead_code, reason = "user_state in the next commit uses it")]
     pub(crate) fn multimap_keys_state_key(&self) -> StateKey {
         StateKey {
             r#type: Some(state_key::Type::MultimapKeysUserState(
@@ -77,7 +75,6 @@ impl StateCellKey {
         }
     }
 
-    #[expect(dead_code, reason = "user_state in the next commit uses it")]
     pub(crate) fn multimap_entry_state_key(&self, map_key: Vec<u8>) -> StateKey {
         StateKey {
             r#type: Some(state_key::Type::MultimapUserState(
@@ -92,7 +89,6 @@ impl StateCellKey {
         }
     }
 
-    #[expect(dead_code, reason = "user_state in the next commit uses it")]
     pub(crate) fn ordered_list_state_key(&self, start: i64, end: i64) -> StateKey {
         StateKey {
             r#type: Some(state_key::Type::OrderedListUserState(
@@ -194,7 +190,6 @@ impl PartialEq for dyn StateCellKeyParts + '_ {
 impl Eq for dyn StateCellKeyParts + '_ {}
 
 /// Runs `f` on the cell for `key`. On first use, `init` creates the cell.
-#[expect(dead_code, reason = "user_state in the next commit uses it")]
 pub(crate) fn with_cell<V, R>(
     cells: &mut FastHashMap<StateCellKey, V>,
     key: StateCellRef<'_>,
