@@ -17,16 +17,32 @@
  * under the License.
  */
 
-//! Shared helpers for the harness integration tests.
+//! Shared synchronization, state-fixture, and descriptor helpers for harness integration tests.
 
 #![allow(
     dead_code,
     reason = "shared by several test binaries, each using a different subset"
 )]
 
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use beam_harness::state::{FnApiSideInputReader, SideInputSpecs, StateChannel};
+use beam_harness::user_state::{BundleUserState, UserStateCache, UserStateSpecs};
+use beam_model::fn_execution::ProcessBundleDescriptor;
+
+#[path = "descriptor.rs"]
+mod descriptor;
+
+#[allow(
+    unused_imports,
+    reason = "shared by several test binaries, each using a different subset"
+)]
+pub(crate) use descriptor::*;
+
 /// How long a test waits for an event that should arrive promptly. Correct code takes
 /// milliseconds; the deadline makes a lost input fail the test, not hang it.
-pub(crate) const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const WAIT: Duration = Duration::from_secs(5);
 
 /// Awaits `fut`, panicking with `what` if it does not complete within [`WAIT`].
 pub(crate) async fn within<F: IntoFuture>(what: &str, fut: F) -> F::Output {
@@ -38,39 +54,38 @@ pub(crate) async fn within<F: IntoFuture>(what: &str, fut: F) -> F::Output {
 /// The user state of one bundle of `descriptor` on `channel`. Panics when the descriptor
 /// declares no user state.
 pub(crate) fn bundle_user_state(
-    descriptor: &beam_model::fn_execution::ProcessBundleDescriptor,
-    channel: beam_harness::state::StateChannel,
-    cache: Option<beam_harness::user_state::UserStateCache>,
-) -> beam_harness::user_state::BundleUserState {
-    let coders = std::sync::Arc::new(descriptor.coders.clone());
-    let specs = beam_harness::user_state::UserStateSpecs::from_descriptor(descriptor, &coders)
+    descriptor: &ProcessBundleDescriptor,
+    channel: StateChannel,
+    cache: Option<UserStateCache>,
+) -> BundleUserState {
+    let coders = Arc::new(descriptor.coders.clone());
+    let specs = UserStateSpecs::from_descriptor(descriptor, &coders)
         .expect("the descriptor declares user state");
-    beam_harness::user_state::BundleUserState::new(std::sync::Arc::new(specs), channel, cache)
+    BundleUserState::new(Arc::new(specs), channel, cache)
 }
 
 /// The side input reader of one bundle of `descriptor` on `channel`, or `None` when the
 /// descriptor reads no side inputs.
 pub(crate) fn side_input_reader(
-    descriptor: &beam_model::fn_execution::ProcessBundleDescriptor,
-    channel: Option<beam_harness::state::StateChannel>,
-) -> Option<beam_harness::state::FnApiSideInputReader> {
-    let coders = std::sync::Arc::new(descriptor.coders.clone());
-    beam_harness::state::SideInputSpecs::from_descriptor(descriptor, &coders).map(|specs| {
-        beam_harness::state::FnApiSideInputReader::new(std::sync::Arc::new(specs), channel)
-    })
+    descriptor: &ProcessBundleDescriptor,
+    channel: Option<StateChannel>,
+) -> Option<FnApiSideInputReader> {
+    let coders = Arc::new(descriptor.coders.clone());
+    SideInputSpecs::from_descriptor(descriptor, &coders)
+        .map(|specs| FnApiSideInputReader::new(Arc::new(specs), channel))
 }
 
 /// A one-shot latch that threads block on until another thread opens it. Waits are bounded
 /// by [`WAIT`], so a latch that never opens fails instead of hanging.
 #[derive(Default)]
 pub(crate) struct Gate {
-    opened: std::sync::Mutex<bool>,
-    changed: std::sync::Condvar,
+    opened: Mutex<bool>,
+    changed: Condvar,
 }
 
 impl Gate {
-    pub(crate) fn new() -> std::sync::Arc<Self> {
-        std::sync::Arc::default()
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::default()
     }
 
     /// Opens the gate, releasing every current and future waiter. Idempotent.
@@ -95,13 +110,13 @@ impl Gate {
 
     /// A guard that opens this gate when dropped, even during a panic, so a failing
     /// assertion cannot leave a blocked handler parked.
-    pub(crate) fn open_on_drop(self: &std::sync::Arc<Self>) -> OpenOnDrop {
-        OpenOnDrop(std::sync::Arc::clone(self))
+    pub(crate) fn open_on_drop(self: &Arc<Self>) -> OpenOnDrop {
+        OpenOnDrop(Arc::clone(self))
     }
 }
 
 /// Opens its [`Gate`] on drop. See [`Gate::open_on_drop`].
-pub(crate) struct OpenOnDrop(std::sync::Arc<Gate>);
+pub(crate) struct OpenOnDrop(Arc<Gate>);
 
 impl Drop for OpenOnDrop {
     fn drop(&mut self) {
