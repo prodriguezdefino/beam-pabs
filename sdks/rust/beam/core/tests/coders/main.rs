@@ -29,6 +29,7 @@ mod element_metadata_test;
 mod instant_test;
 mod iterable_framing_test;
 mod length_prefix_helpers_test;
+mod page_stream_retry_test;
 mod pane_info_test;
 mod param_windowed_value_test;
 mod row_coder_test;
