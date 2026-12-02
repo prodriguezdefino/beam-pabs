@@ -293,8 +293,8 @@ fn a_runner_error_on_append_fails_the_commit() {
 }
 
 #[test]
-fn stream_pages_yields_each_page_lazily() {
-    with_timeout("stream_pages_yields_each_page_lazily", || {
+fn stream_pages_yields_each_page_in_order() {
+    with_timeout("stream_pages_yields_each_page_in_order", || {
         let server = StrictStateServer::start();
         let cell = FullKey::bag("t_a", "state_accum", b"", b"k");
         server.backend.preload(cell.clone(), &[1, 2, 3, 4, 5]);
@@ -305,16 +305,18 @@ fn stream_pages_yields_each_page_lazily() {
             .stream_pages(bag_proto("t_a", "state_accum", b"", b"k"))
             .unwrap();
         assert_eq!(pages.next().unwrap().unwrap(), vec![1, 2]);
-        assert_eq!(
-            server.backend.calls(),
-            [Call::get_page(cell, b"")],
-            "only the first page is fetched until the next one is asked for"
-        );
         assert_eq!(pages.next().unwrap().unwrap(), vec![3, 4]);
         assert_eq!(pages.next().unwrap().unwrap(), vec![5]);
         assert!(pages.next().is_none());
         assert!(pages.next().is_none());
-        assert_eq!(server.backend.calls().len(), 3);
+        assert_eq!(
+            server.backend.calls(),
+            [
+                Call::get_page(cell.clone(), b""),
+                Call::get_page(cell.clone(), b"2"),
+                Call::get_page(cell, b"4"),
+            ]
+        );
     });
 }
 

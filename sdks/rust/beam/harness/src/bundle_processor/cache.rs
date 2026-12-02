@@ -394,8 +394,7 @@ impl PreparedProcessor {
             .filter_map(|t| decode_port(t).ok()?.api_service_descriptor)
             .map(|service| service.url)
             .find(|url| !url.is_empty());
-        let side_inputs =
-            SideInputSpecs::from_descriptor(descriptor, Arc::clone(&coders)).map(Arc::new);
+        let side_inputs = SideInputSpecs::from_descriptor(descriptor, &coders).map(Arc::new);
         let user_state = UserStateSpecs::from_descriptor(descriptor, &coders).map(Arc::new);
         let metrics = Arc::new(PlanMetrics::new(&descriptor.id, source_id, &graph));
         Ok(Self {

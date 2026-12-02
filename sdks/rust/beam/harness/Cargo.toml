@@ -45,6 +45,7 @@ async-trait = { workspace = true }
 inventory = { workspace = true }
 bytes = { workspace = true }
 foldhash = { workspace = true }
+moka = { workspace = true }
 arc-swap = { workspace = true }
 
 [dev-dependencies]
@@ -91,6 +92,14 @@ harness = false
 
 [[bench]]
 name = "combine"
+harness = false
+
+[[bench]]
+name = "side_input"
+harness = false
+
+[[bench]]
+name = "state_cache"
 harness = false
 
 [lints]
