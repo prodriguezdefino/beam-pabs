@@ -17,4 +17,7 @@
  * under the License.
  */
 
+mod batch_elements_test;
 mod join_streaming_test;
+mod reshuffle_test;
+mod to_rows_test;
