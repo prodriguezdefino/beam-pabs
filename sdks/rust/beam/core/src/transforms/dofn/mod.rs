@@ -22,18 +22,32 @@
 //! This module is crate-private. [`crate::transforms`] exports the user items and
 //! [`crate::internals`] exports the runner plumbing.
 
+mod batch;
+mod closure;
 pub(crate) mod context;
+pub(crate) mod input;
 pub(crate) mod outputs;
+mod pardo;
+pub(crate) mod registered;
 pub(crate) mod side_input;
 pub(crate) mod state;
+mod stateful;
 pub(crate) mod timer;
 
+pub use batch::{BatchConverter, BatchedDoFn, BatchedDoFnAdapter, VecBatchConverter};
+pub(super) use closure::ClosureFn;
 pub(crate) use context::HandlerContext;
 pub use context::{
     BundleWindows, DEFAULT_FINALIZER_EXPIRY, Finalizer, FinishBundleContext, FinishOutput,
-    OutputBuilder, ProcessContext,
+    OutputBuilder, ProcessContext, StatefulContext, Timer,
 };
+pub use input::{DoFnInput, PerWindow, Windowed};
 pub use outputs::{Outputs, WithFinalizer};
+pub use pardo::{DoFn, DoFnHandler, IntoParDoFn, ParDo};
+pub use registered::{
+    FnRegistration, Registered, build_registered, encode_registered, registered_handler,
+};
 pub use state::{
     BagState, MapState, MultimapState, OrderedListState, SetState, StateRowSchemas, ValueState,
 };
+pub use stateful::{NoTimers, StateBinding, StateCell, StateCells, StatefulDoFn, TimerFamilies};

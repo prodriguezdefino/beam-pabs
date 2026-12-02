@@ -32,7 +32,6 @@ use crate::pipeline::constants::URN_USER_STATE_MULTIMAP;
 
 /// Specification for a multimap user state cell: each key holds a list of values.
 #[derive(Clone, Debug)]
-#[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
 pub(crate) struct MultimapStateSpec<K, V> {
     name: String,
     _marker: PhantomData<(K, V)>,
@@ -40,7 +39,6 @@ pub(crate) struct MultimapStateSpec<K, V> {
 
 impl<K: DefaultCoder, V: DefaultCoder> MultimapStateSpec<K, V> {
     /// Creates a multimap state specification with the given unique state ID.
-    #[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
     pub(crate) fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),

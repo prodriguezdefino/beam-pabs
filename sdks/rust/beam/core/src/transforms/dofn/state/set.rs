@@ -31,7 +31,6 @@ use crate::pipeline::constants::URN_USER_STATE_MULTIMAP;
 
 /// Specification for a unique-element set user state cell.
 #[derive(Clone, Debug)]
-#[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
 pub(crate) struct SetStateSpec<T> {
     name: String,
     _marker: PhantomData<T>,
@@ -39,7 +38,6 @@ pub(crate) struct SetStateSpec<T> {
 
 impl<T: DefaultCoder> SetStateSpec<T> {
     /// Creates a set state specification with the given unique state ID.
-    #[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
     pub(crate) fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),

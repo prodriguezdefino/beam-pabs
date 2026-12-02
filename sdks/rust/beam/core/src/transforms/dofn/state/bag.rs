@@ -32,7 +32,6 @@ use crate::pipeline::constants::URN_USER_STATE_BAG;
 
 /// Specification for a bag user state cell.
 #[derive(Clone, Debug)]
-#[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
 pub(crate) struct BagStateSpec<V> {
     name: String,
     _marker: PhantomData<V>,
@@ -40,7 +39,6 @@ pub(crate) struct BagStateSpec<V> {
 
 impl<V: DefaultCoder> BagStateSpec<V> {
     /// Creates a bag state specification with the given unique state ID.
-    #[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
     pub(crate) fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -149,7 +147,7 @@ impl<V: DefaultCoder> BagState<V> {
     }
 
     /// Returns `true` when this bag state cell holds no elements.
-    #[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
+    #[expect(dead_code, reason = "composite transforms in the next commit use it")]
     pub(crate) fn is_empty(&self) -> crate::Result<bool> {
         Ok(self
             .backend
