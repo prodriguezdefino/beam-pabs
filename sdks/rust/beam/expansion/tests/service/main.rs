@@ -20,3 +20,4 @@
 mod config_test;
 mod environment_test;
 mod expansion_service_test;
+mod managed_test;
