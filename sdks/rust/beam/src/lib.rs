@@ -101,8 +101,8 @@ mod link {
 /// All that an ordinary pipeline needs, in both styles.
 ///
 /// Holds the core prelude (`apply` style: `pcoll.apply(.., Map::new())`), the fluent
-/// extension traits (method style: `pcoll.map(..)`), [`textio`](beam_io_file::textio), and
-/// [`run`](beam_core::runners::run).
+/// extension traits (method style: `pcoll.map(..)`), [`textio`](beam_io_file::textio),
+/// [`run`](beam_core::runners::run) and [`submit`](beam_core::runners::submit).
 pub mod prelude {
     pub use beam_core::prelude::*;
 
@@ -112,5 +112,5 @@ pub mod prelude {
     #[cfg(feature = "io-file")]
     pub use beam_io_file::textio;
 
-    pub use beam_core::runners::run;
+    pub use beam_core::runners::{run, submit};
 }

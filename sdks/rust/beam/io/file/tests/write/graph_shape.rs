@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use beam::internals::PipelineInternals;
-use beam::options::PipelineOptions;
+use beam::options::{HarnessOptions, PipelineOptions};
 use beam::pipeline::{Pipeline, UNEXPANDED_PLACEHOLDER_ID};
 use beam::prelude::*;
 use beam::windowing::{FixedWindows, GlobalWindows, Trigger, WindowInto};
@@ -98,6 +98,50 @@ fn write_files_builds_the_same_transforms_for_every_input_windowing() {
     [Input::Global, Input::GlobalWithTrigger, Input::Unresolved]
         .into_iter()
         .for_each(|input| assert_eq!(write_shape(input), fixed, "{input:?}"));
+}
+
+#[test]
+fn launcher_and_worker_snapshot_produce_the_same_temp_directory() {
+    let launcher_opts = PipelineOptions::default();
+    let launcher = Pipeline::create(&launcher_opts);
+    launcher
+        .apply("Create", Create::new(vec!["a".to_string()]))
+        .apply("WriteA", textio::Write::new("gs://my-bucket/out/part"));
+    let temp_a = default_temp_directory(&launcher, "WriteA", "gs://my-bucket/out/part");
+    let temp_b = default_temp_directory(&launcher, "WriteB", "gs://my-bucket/out/part");
+    assert!(
+        temp_a.starts_with("gs://my-bucket/out/.temp-beam-"),
+        "{temp_a}"
+    );
+    assert_ne!(
+        temp_a, temp_b,
+        "distinct scopes in one job must not collide"
+    );
+
+    launcher.record_rebuild_graph(&launcher_opts).unwrap();
+    let snapshot = launcher_opts.snapshot().unwrap();
+    let worker_opts = PipelineOptions::from_snapshot(snapshot, HarnessOptions::default()).unwrap();
+    let worker = Pipeline::create(&worker_opts);
+    worker
+        .apply("Create", Create::new(vec!["a".to_string()]))
+        .apply("WriteA", textio::Write::new("gs://my-bucket/out/part"));
+    worker.check_rebuild_graph(&worker_opts).unwrap();
+
+    assert_eq!(
+        default_temp_directory(&worker, "WriteA", "gs://my-bucket/out/part"),
+        temp_a
+    );
+    assert_eq!(
+        default_temp_directory(&worker, "WriteB", "gs://my-bucket/out/part"),
+        temp_b
+    );
+
+    let separate = Pipeline::new();
+    assert_ne!(
+        default_temp_directory(&separate, "WriteA", "gs://my-bucket/out/part"),
+        temp_a,
+        "two separate pipelines must generate distinct temp directories"
+    );
 }
 
 #[test]
