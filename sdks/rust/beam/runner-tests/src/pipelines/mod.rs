@@ -18,6 +18,47 @@
  */
 
 //! ValidatesRunner integration test suite for the Apache Beam Rust SDK.
+//!
+//! Each `build_*` function only constructs a pipeline, with its in-graph [`passert`]
+//! assertions, into a [`TestPipeline`]. Running it is left to the caller, which pairs
+//! the builder with an [`Expectation`] of the run's outcome: the
+//! [ValidatesRunner registry](crate::registry) and [`run_test`] for the conformance
+//! suite, or a test binary for the pipelines outside it. Builders that are expected to
+//! fail come with an `Expectation` constant next to them.
+//!
+//! Keeping construction apart from running is what lets a Dataflow worker rebuild a
+//! test's pipeline without running anything. The builders are runner-agnostic: every
+//! backend (Prism, Dataflow, ...) executes the same matrix to prove model conformance.
+//!
+//! The functions are grouped by the model area they exercise, and all of them
+//! are re-exported flat from this module (and from the crate root) so callers
+//! do not need to know which group a given check lives in.
+//!
+//! [`passert`]: beam::testing::passert
+//! [`Expectation`]: crate::Expectation
+//! [`run_test`]: crate::run_test
+
+pub(crate) mod assertions;
+pub(crate) mod core_transforms;
+pub(crate) mod finalization;
+pub(crate) mod joins;
+pub(crate) mod lifecycle;
+pub(crate) mod metrics;
+pub(crate) mod nullable;
+pub(crate) mod registration;
+pub(crate) mod schemas;
+pub(crate) mod side_inputs;
+
+pub use assertions::*;
+pub use core_transforms::*;
+pub use finalization::*;
+pub use joins::*;
+pub use lifecycle::*;
+pub use metrics::*;
+pub use nullable::*;
+pub use registration::*;
+pub use schemas::*;
+pub use side_inputs::*;
 
 use beam::options::PipelineOptions;
 use beam::testing::TestPipeline;
