@@ -61,8 +61,8 @@
 //! [`contains_in_any_order`](PAssert::contains_in_any_order) on it would pass silently.
 //!
 //! On an unbounded collection, the global window closes only when the watermark
-//! reaches the end of time. Finish a `TestStream` with
-//! `advance_watermark_to_infinity`.
+//! reaches the end of time. Finish a [`TestStream`](super::TestStream) with
+//! [`advance_watermark_to_infinity`](super::TestStream::advance_watermark_to_infinity).
 //!
 //! # Windows and panes
 //!
@@ -106,9 +106,11 @@ mod windowed;
 pub use builder::{PAssert, that};
 pub use grouped::{Group, GroupedAssert, that_grouped};
 pub use singleton::{SingletonAssert, that_singleton};
+#[doc(hidden)]
+pub use verify::assertion_counts;
 pub use verify::{
-    AssertionStatus, assertion_counts, assertion_names, assertion_status, count_assertions,
-    failure_counter_name, success_counter_name, verify_assertions,
+    AssertionStatus, assertion_names, assertion_status, count_assertions, failure_counter_name,
+    success_counter_name, verify_assertions,
 };
 pub use windowed::{WindowedAssert, that_windowed};
 
