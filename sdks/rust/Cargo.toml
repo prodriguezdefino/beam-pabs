@@ -23,6 +23,7 @@ members = [
     "beam/derive",
     "beam/core",
     "beam/test-utils",
+    "beam/harness",
 ]
 
 [workspace.package]
@@ -88,12 +89,14 @@ tokio-stream = "0.1"
 async-trait = "0.1"
 bytes = "1.7"
 tracing = "0.1"
+tracing-subscriber = "0.3"
 thiserror = "2"
 clap = { version = "4.5", features = ["derive", "string"] }
 inventory = "0.3"
 foldhash = "0.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
+arc-swap = "1.7"
 serde-saphyr = "1"
 proc-macro2 = "1.0"
 quote = "1.0"
