@@ -118,6 +118,14 @@ impl<T> BeamIterable<T> {
             }),
         }
     }
+
+    /// Returns an iterator that yields `Result<T, CoderError>` for each element.
+    pub fn try_into_iter(self) -> BeamIterableTryIntoIter<T> {
+        BeamIterableTryIntoIter {
+            prefix: self.prefix.into_iter(),
+            suffix: self.suffix,
+        }
+    }
 }
 
 impl<T: PartialEq> PartialEq for BeamIterable<T> {
@@ -168,25 +176,22 @@ fn poisoned() -> CoderError {
     CoderError::Format("state-backed iterable suffix mutex was poisoned".to_string())
 }
 
-/// Consuming iterator over the elements of a [`BeamIterable`].
-///
-/// A state fetch or decode failure yields an `Err` item, so `for v in values { let v = v?; .. }`
-/// fails the bundle for runner retry.
-pub struct BeamIterableIntoIter<T> {
+/// Consuming iterator over the elements of a [`BeamIterable`] that reports [`CoderError`].
+pub struct BeamIterableTryIntoIter<T> {
     prefix: std::vec::IntoIter<T>,
     suffix: Option<OwnedSuffix<T>>,
 }
 
-impl<T: fmt::Debug> fmt::Debug for BeamIterableIntoIter<T> {
+impl<T: fmt::Debug> fmt::Debug for BeamIterableTryIntoIter<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BeamIterableIntoIter")
+        f.debug_struct("BeamIterableTryIntoIter")
             .field("remaining_prefix", &self.prefix.as_slice())
             .field("has_state_suffix", &self.suffix.is_some())
             .finish()
     }
 }
 
-impl<T> Iterator for BeamIterableIntoIter<T> {
+impl<T> Iterator for BeamIterableTryIntoIter<T> {
     type Item = Result<T, CoderError>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -213,16 +218,47 @@ impl<T> Iterator for BeamIterableIntoIter<T> {
     }
 }
 
+impl<T> FusedIterator for BeamIterableTryIntoIter<T> {}
+
+/// Consuming iterator over the elements of a [`BeamIterable`]. A state fetch or decode
+/// failure is an `Err` item, so `for v in values { let v = v?; .. }` fails the bundle and the
+/// runner retries it.
+pub struct BeamIterableIntoIter<T> {
+    inner: BeamIterableTryIntoIter<T>,
+}
+
+impl<T: fmt::Debug> fmt::Debug for BeamIterableIntoIter<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BeamIterableIntoIter")
+            .field("remaining_prefix", &self.inner.prefix.as_slice())
+            .field("has_state_suffix", &self.inner.suffix.is_some())
+            .finish()
+    }
+}
+
+impl<T> Iterator for BeamIterableIntoIter<T> {
+    type Item = crate::Result<T>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.inner
+            .next()
+            .map(|item| item.map_err(crate::Error::from))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+
 impl<T> FusedIterator for BeamIterableIntoIter<T> {}
 
 impl<T> IntoIterator for BeamIterable<T> {
-    type Item = Result<T, CoderError>;
+    type Item = crate::Result<T>;
     type IntoIter = BeamIterableIntoIter<T>;
 
     fn into_iter(self) -> Self::IntoIter {
         BeamIterableIntoIter {
-            prefix: self.prefix.into_iter(),
-            suffix: self.suffix,
+            inner: self.try_into_iter(),
         }
     }
 }

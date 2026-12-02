@@ -214,7 +214,7 @@ fn test_decode_state_backed_iterable_streaming() {
         "BeamIterableIntoIter { remaining_prefix: [10, 20], has_state_suffix: true }"
     );
     assert_eq!(iter.size_hint(), (2, None));
-    let collected: Vec<i64> = iter.collect::<Result<_, _>>().unwrap();
+    let collected: Vec<i64> = iter.collect::<beam_core::Result<_>>().unwrap();
     assert_eq!(collected, vec![10, 20, 30, 40, 50]);
 }
 
@@ -284,7 +284,7 @@ mod streaming_edge_cases {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use beam_core::coders::{
-        BeamIterable, BeamIterableIntoIter, Coder, CoderError, Context, DefaultCoder,
+        BeamIterable, BeamIterableTryIntoIter, Coder, CoderError, Context, DefaultCoder,
         IterableCoder, LengthPrefixed, StateStreamReader, VarIntCoder, decode_beam_iterable,
     };
 
@@ -314,10 +314,10 @@ mod streaming_edge_cases {
     fn decode_iter<T: DefaultCoder>(
         bytes: &[u8],
         reader: &Arc<dyn StateStreamReader>,
-    ) -> BeamIterableIntoIter<T> {
+    ) -> BeamIterableTryIntoIter<T> {
         decode_nested::<BeamIterable<T>>(bytes, reader)
             .unwrap()
-            .into_iter()
+            .try_into_iter()
     }
 
     fn chunked_prefix(headers: &[i64]) -> Vec<u8> {
@@ -404,7 +404,11 @@ mod streaming_edge_cases {
             Err("stream reset".to_string()),
             Ok(varints(&[99])),
         ]));
-        let items: Vec<_> = decode_iter::<i64>(&encoded, &reader).collect();
+        let items: Vec<beam_core::Result<i64>> =
+            decode_nested::<BeamIterable<i64>>(&encoded, &reader)
+                .unwrap()
+                .into_iter()
+                .collect();
         assert_eq!(items.len(), 2, "the prefix element, the error, then fused");
         assert_eq!(*items[0].as_ref().unwrap(), 7);
         assert!(
@@ -583,7 +587,7 @@ mod streaming_edge_cases {
             let items: Vec<_> =
                 decode_beam_iterable(&mut &empty[..], decode_fn, Some(reader.as_ref()))
                     .unwrap()
-                    .into_iter()
+                    .try_into_iter()
                     .collect();
             assert_eq!(items.len(), 1);
             assert!(matches!(items[0], Err(CoderError::Format(_))));
