@@ -31,7 +31,6 @@ use crate::pipeline::constants::URN_USER_STATE_BAG;
 
 /// Specification for a single-value user state cell.
 #[derive(Clone, Debug)]
-#[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
 pub(crate) struct ValueStateSpec<V> {
     name: String,
     _marker: PhantomData<V>,
@@ -39,7 +38,6 @@ pub(crate) struct ValueStateSpec<V> {
 
 impl<V: DefaultCoder> ValueStateSpec<V> {
     /// Creates a value state specification with the given unique state ID.
-    #[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
     pub(crate) fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -81,6 +79,11 @@ impl<V: DefaultCoder> ValueState<V> {
     /// Reads the current value of this state cell. Returns `None` if the value is not set.
     pub fn read(&self) -> crate::Result<Option<V>> {
         self.bag.read_first()
+    }
+
+    /// Starts fetching this value state cell in the background before a later read.
+    pub fn read_later(&self) -> crate::Result {
+        self.bag.read_later()
     }
 
     /// Writes the value of this state cell and replaces any earlier value.

@@ -46,7 +46,6 @@ impl From<TimeDomain> for proto::time_domain::Enum {
 
 /// The id of the event-time timer family that the runner fires once per key and window when
 /// the window expires. `ParDoPayload.on_window_expiration_timer_family_spec` names it.
-#[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
 pub(crate) const ON_WINDOW_EXPIRATION_FAMILY: &str = "__on_window_expiration";
 
 /// Specification for a family of timers declared by a DoFn.
