@@ -29,6 +29,7 @@
 
 use std::time::{Duration, Instant};
 
+use beam::internals::PipelineInternals;
 use beam::metrics::MetricResults;
 use beam::options::PipelineOptions;
 use beam::pipeline::Pipeline;
@@ -42,6 +43,7 @@ use crate::client::{DataflowApiClient, JobState};
 use crate::runner::{
     DataflowRunner, DataflowRunnerError, JobPoller, Launch, SubmittedJob, fetch_metrics,
 };
+use crate::translate::is_streaming;
 
 /// How long a streaming test job may run before its assertions must be decided. Covers
 /// worker start-up, which on Dataflow alone takes several minutes.
@@ -103,7 +105,11 @@ inventory::submit! {
 #[async_trait::async_trait]
 impl PipelineRunner for TestDataflowRunner {
     async fn run(&self, pipeline: &Pipeline) -> Result<PipelineResult, RunnerError> {
-        if !self.runner.options().streaming {
+        let streaming = is_streaming(
+            self.runner.options().streaming,
+            Some(&pipeline.lock().components),
+        );
+        if !streaming {
             let result = self.runner.run(pipeline).await?;
             // A plain `Pipeline` run has no `TestPipeline` to check the assertions.
             let expected_assertions = assertion_names(pipeline);
