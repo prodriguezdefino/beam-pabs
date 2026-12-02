@@ -17,6 +17,11 @@
  * under the License.
  */
 
+//! Composite transform expansion and handler tests.
+
+#[path = "../support/mod.rs"]
+mod support;
+
 mod batch_elements_test;
 mod reshuffle_test;
 mod to_rows_test;

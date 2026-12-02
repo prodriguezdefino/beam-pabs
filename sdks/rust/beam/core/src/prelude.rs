@@ -43,18 +43,19 @@ pub use crate::schema::BeamEnum;
 pub use crate::schema::{BeamRow, Row, Schema};
 pub use crate::time::Instant;
 pub use crate::transforms::{
-    BagState, BatchElements, CombineFn, CombineGlobally, CombinePerKey, CombiningState, Compose,
+    BagState, BatchElements, CoGbkResult,
+    CoGroupByKey, CombineFn, CombineGlobally, CombinePerKey, CombiningState, Compose,
     CountGlobally, CountPerElement, Create, DoFn, Failure, Filter, FinishBundleContext, FlatMap,
     Flatten, FromRows, GenerateSequence, GroupByKey, Impulse, Inspect,
-    Map, MapState, Max, Mean, Min, MultimapState, NoTimers,
+    KeyedPCollectionTuple, Map, MapState, Max, Mean, Min, MultimapState, NoTimers,
     OrderedListState, Outputs, PTransform, ParDo, Partition, PeriodicImpulse, ProcessContext,
     Reshuffle, Sample, SetState, StatefulContext, StatefulDoFn, Sum, ToRows, Top,
-    TryMap, TryPTransform, ValueState, Windowed, WithFailures, WithKeys,
+    TryMap, TryPTransform, TupleTag, ValueState, Windowed, WithFailures, WithKeys,
 };
 #[cfg(feature = "derive")]
 pub use crate::transforms::{Register, State, Timers};
 pub use crate::values::{
-    AnySideInput, IntoSideInputs, IsBounded, IterView, MultimapView, PBegin, PCollection,
+    AnySideInput, IntoSideInputs, IsBounded, IterView, MapView, MultimapView, PBegin, PCollection,
     PCollectionList, PDone, SideDict, SideInputs, SideIter, SideMap, SingletonView,
 };
 pub use crate::windowing::{

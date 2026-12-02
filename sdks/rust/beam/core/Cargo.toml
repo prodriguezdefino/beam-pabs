@@ -26,6 +26,7 @@ description = "Core abstractions and pipeline model for Apache Beam Rust SDK"
 
 [lib]
 name = "beam_core"
+test = false
 
 [dependencies]
 chrono = { workspace = true }
@@ -44,19 +45,28 @@ prost-types = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true }
 foldhash = { workspace = true }
+sync_wrapper = { workspace = true }
+moka = { workspace = true, optional = true }
 
 [features]
 # Opt-in, mirroring `serde`'s `derive` feature.
 derive = ["dep:beam_derive"]
+# Worker-side destination metadata cache for routed table writes.
+destination-cache = ["dep:moka"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }
-beam_core = { package = "apache-beam-core", path = ".", features = ["derive"] }
+beam_core = { package = "apache-beam-core", path = ".", features = ["derive", "destination-cache"] }
 beam_model = { workspace = true }
-proptest = { workspace = true }
+beam_test_utils = { workspace = true }
+# Integration tests only (core/tests/*.rs): `testing` depends on this crate, so it
+# cannot be used from `#[cfg(test)]` modules inside core/src.
+beam_testing = { workspace = true, features = ["prism"] }
 serde = { workspace = true }
+tokio-stream = { workspace = true }
+tracing-subscriber = { workspace = true }
+proptest = { workspace = true }
 serde-saphyr = { workspace = true }
-serde_json = { workspace = true }
 
 [lints]
 workspace = true

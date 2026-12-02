@@ -18,8 +18,9 @@
 //! Reads the inlined prefix of an iterable and the runner state pages after it.
 
 use std::io;
+use std::sync::Arc;
 
-use super::{BeamIterable, PageStream, StateStreamReader};
+use super::{BeamIterable, PageStream, StateStreamReader, StreamOpener, StreamingSuffix};
 use crate::coders::URN_STATE_BACKED_ITERABLE;
 use crate::coders::standard::{VarIntCoder, read_be_i32, take_bytes};
 use crate::coders::traits::CoderError;
@@ -67,14 +68,21 @@ fn walk_elements<A>(
     Ok(())
 }
 
+/// Borrowed continuation token and raw inline chunks from a state-backed wire iterable.
+#[derive(Clone, Copy)]
+pub(super) struct WireContinuation<'a> {
+    token: &'a [u8],
+    prefix_chunks: &'a [u8],
+}
+
 /// Parses one fixed-count, chunked, or state-backed iterable framing and returns any
-/// continuation token bytes.
+/// continuation token and raw inline chunk bytes.
 fn walk_iterable<'a, A>(
     reader: &mut &'a [u8],
     acc: &mut A,
     mut on_block_len: impl FnMut(&mut A, usize),
     mut on_element: impl FnMut(&mut A, &mut &[u8]) -> Result<(), CoderError>,
-) -> Result<Option<&'a [u8]>, CoderError> {
+) -> Result<Option<WireContinuation<'a>>, CoderError> {
     let mut zero_byte_elements = 0usize;
     let count = read_be_i32(reader)?;
     if count >= 0 {
@@ -89,7 +97,9 @@ fn walk_iterable<'a, A>(
             "Invalid iterable count: {count}"
         )));
     }
+    let chunks_start = *reader;
     loop {
+        let before_header = *reader;
         match VarIntCoder::decode_varint(reader)? {
             0 => return Ok(None),
             -1 => {
@@ -97,7 +107,12 @@ fn walk_iterable<'a, A>(
                 let token_len = usize::try_from(raw_len).map_err(|_| {
                     CoderError::Format(format!("Invalid continuation token length: {raw_len}"))
                 })?;
-                return Ok(Some(take_bytes(reader, token_len)?));
+                let token = take_bytes(reader, token_len)?;
+                let prefix_len = chunks_start.len().saturating_sub(before_header.len());
+                return Ok(Some(WireContinuation {
+                    token,
+                    prefix_chunks: &chunks_start[..prefix_len],
+                }));
             }
             n if n < 0 => {
                 return Err(CoderError::Format(format!(
@@ -131,13 +146,73 @@ pub(in crate::coders) fn skip_iterable(
     Ok(())
 }
 
-/// Reads the inlined elements of an iterable and returns `(elements, continuation_token)`.
+/// Shared decoder closure for reopening a state-backed iterable.
+type SharedDecoder<T> = Arc<dyn Fn(&mut &[u8]) -> Result<T, CoderError> + Send + Sync>;
+
+/// Shared state needed to reopen a state-backed iterable from its first inline element.
+struct ReopenSource<T> {
+    prefix_chunks: Vec<u8>,
+    token: Vec<u8>,
+    reader: Arc<dyn StateStreamReader>,
+    decode: SharedDecoder<T>,
+}
+
+/// Replays captured inline chunks before streaming runner state pages on a reopened pass.
+struct ReopenedIter<T> {
+    source: Arc<ReopenSource<T>>,
+    prefix_pos: usize,
+    chunk_remaining: usize,
+    suffix: PageStreamReader,
+}
+
+impl<T> Iterator for ReopenedIter<T> {
+    type Item = Result<T, CoderError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let prefix = self.source.prefix_chunks.as_slice();
+        while self.chunk_remaining == 0 && self.prefix_pos < prefix.len() {
+            let mut slice = &prefix[self.prefix_pos..];
+            let chunk_len = match VarIntCoder::decode_varint(&mut slice) {
+                Ok(n) => n,
+                Err(e) => {
+                    self.prefix_pos = prefix.len();
+                    return Some(Err(e.into()));
+                }
+            };
+            self.prefix_pos = prefix.len().saturating_sub(slice.len());
+            match usize::try_from(chunk_len).ok().filter(|&n| n > 0) {
+                Some(n) => self.chunk_remaining = n,
+                None => {
+                    self.prefix_pos = prefix.len();
+                    return Some(Err(CoderError::Format(format!(
+                        "Invalid iterable chunk header: {chunk_len}"
+                    ))));
+                }
+            }
+        }
+        if self.chunk_remaining > 0 {
+            self.chunk_remaining -= 1;
+            let mut slice = &prefix[self.prefix_pos..];
+            let item = (self.source.decode)(&mut slice);
+            self.prefix_pos = prefix.len().saturating_sub(slice.len());
+            if item.is_err() {
+                self.chunk_remaining = 0;
+                self.prefix_pos = prefix.len();
+            }
+            return Some(item);
+        }
+        let decode = &self.source.decode;
+        self.suffix.decode_next(|r| decode(r))
+    }
+}
+
+/// Reads the inlined elements of an iterable and returns `(elements, continuation)`.
 pub(super) fn read_iterable_prefix<'a, T>(
     reader: &mut &'a [u8],
     mut decode_element: impl FnMut(&mut &[u8]) -> Result<T, CoderError>,
-) -> Result<(Vec<T>, Option<&'a [u8]>), CoderError> {
+) -> Result<(Vec<T>, Option<WireContinuation<'a>>), CoderError> {
     let mut prefix = Vec::new();
-    let token = walk_iterable(
+    let continuation = walk_iterable(
         reader,
         &mut prefix,
         // `n` comes from the wire: reserve at most 1024 elements up front.
@@ -147,7 +222,16 @@ pub(super) fn read_iterable_prefix<'a, T>(
             Ok(())
         },
     )?;
-    Ok((prefix, token))
+    Ok((prefix, continuation))
+}
+
+fn open_runner_pages(
+    state_reader: &dyn StateStreamReader,
+    token: &[u8],
+) -> Result<PageStream, CoderError> {
+    state_reader
+        .stream_runner_pages(token)
+        .map_err(|e| CoderError::StateStream(format!("Failed to open runner state stream: {e}")))
 }
 
 /// Opens runner state pages for `token`, or fails if no state reader is available.
@@ -166,22 +250,55 @@ fn open_state_pages(
             inlined_len,
         )));
     };
-    state_reader
-        .stream_runner_pages(token)
-        .map_err(|e| CoderError::StateStream(format!("Failed to open runner state stream: {e}")))
+    open_runner_pages(state_reader, token)
 }
 
-/// Opens the state-backed suffix for `token` and attaches it to `prefix`.
-pub(super) fn open_beam_iterable_suffix<T: 'static>(
+fn open_reopened<T: 'static>(
+    source: &Arc<ReopenSource<T>>,
+) -> Result<StreamingSuffix<T>, CoderError> {
+    let page_iter = open_runner_pages(source.reader.as_ref(), &source.token)?;
+    Ok(Box::new(ReopenedIter {
+        source: Arc::clone(source),
+        prefix_pos: 0,
+        chunk_remaining: 0,
+        suffix: PageStreamReader::new(page_iter),
+    }))
+}
+
+/// Opens a reopenable state-backed suffix for `continuation` and attaches it to `prefix`.
+pub(super) fn open_beam_iterable_reopenable_suffix<T: 'static>(
     prefix: Vec<T>,
-    token: &[u8],
-    mut decode_element: impl FnMut(&mut &[u8]) -> Result<T, CoderError> + Send + 'static,
-    state_reader: Option<&dyn StateStreamReader>,
+    continuation: WireContinuation<'_>,
+    decode_element: impl Fn(&mut &[u8]) -> Result<T, CoderError> + Send + Sync + 'static,
+    state_reader: Option<&Arc<dyn StateStreamReader>>,
 ) -> Result<BeamIterable<T>, CoderError> {
-    let mut stream_reader =
-        PageStreamReader::new(open_state_pages(token, prefix.len(), state_reader)?);
-    let suffix_iter = std::iter::from_fn(move || stream_reader.decode_next(&mut decode_element));
-    Ok(BeamIterable::with_suffix(prefix, Box::new(suffix_iter)))
+    tracing::debug!(
+        token_len = continuation.token.len(),
+        inlined_prefix_len = prefix.len(),
+        "Received state-backed continuation token from runner"
+    );
+    let Some(state_reader) = state_reader else {
+        return Err(CoderError::StateStream(state_backed_iterable_message(
+            prefix.len(),
+        )));
+    };
+    let page_iter = open_runner_pages(state_reader.as_ref(), continuation.token)?;
+    let decode: SharedDecoder<T> = Arc::new(decode_element);
+    let pass1_decode = Arc::clone(&decode);
+    let mut stream_reader = PageStreamReader::new(page_iter);
+    let suffix_iter = std::iter::from_fn(move || stream_reader.decode_next(|r| pass1_decode(r)));
+    let source = Arc::new(ReopenSource {
+        prefix_chunks: continuation.prefix_chunks.to_vec(),
+        token: continuation.token.to_vec(),
+        reader: Arc::clone(state_reader),
+        decode,
+    });
+    let reopen: StreamOpener<T> = Arc::new(move || open_reopened(&source));
+    Ok(BeamIterable::with_reopenable_suffix(
+        prefix,
+        Box::new(suffix_iter),
+        reopen,
+    ))
 }
 
 /// Decodes a [`BeamIterable<T>`], with a lazy state suffix if the runner sent a token.
@@ -193,11 +310,14 @@ pub fn decode_beam_iterable<T: 'static>(
     mut decode_element: impl FnMut(&mut &[u8]) -> Result<T, CoderError> + Send + 'static,
     state_reader: Option<&dyn StateStreamReader>,
 ) -> Result<BeamIterable<T>, CoderError> {
-    let (prefix, token) = read_iterable_prefix(reader, &mut decode_element)?;
-    let Some(token) = token else {
+    let (prefix, continuation) = read_iterable_prefix(reader, &mut decode_element)?;
+    let Some(WireContinuation { token, .. }) = continuation else {
         return Ok(BeamIterable::from_vec(prefix));
     };
-    open_beam_iterable_suffix(prefix, token, decode_element, state_reader)
+    let mut stream_reader =
+        PageStreamReader::new(open_state_pages(token, prefix.len(), state_reader)?);
+    let suffix_iter = std::iter::from_fn(move || stream_reader.decode_next(&mut decode_element));
+    Ok(BeamIterable::with_suffix(prefix, Box::new(suffix_iter)))
 }
 
 /// Decodes an iterable into a `Vec<T>` and fetches all state suffix elements.
@@ -209,8 +329,8 @@ pub fn decode_iterable_with_state<T>(
     mut decode_element: impl FnMut(&mut &[u8]) -> Result<T, CoderError>,
     state_reader: Option<&dyn StateStreamReader>,
 ) -> Result<Vec<T>, CoderError> {
-    let (mut result, token) = read_iterable_prefix(reader, &mut decode_element)?;
-    let Some(token) = token else {
+    let (mut result, continuation) = read_iterable_prefix(reader, &mut decode_element)?;
+    let Some(WireContinuation { token, .. }) = continuation else {
         return Ok(result);
     };
     let page_iter = open_state_pages(token, result.len(), state_reader)?;

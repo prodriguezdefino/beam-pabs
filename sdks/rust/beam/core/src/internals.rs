@@ -47,6 +47,7 @@ pub use crate::metrics::system::{
     sampled_byte_size, start_bundle_msecs, total_msecs, work_completed, work_remaining,
 };
 pub use crate::pipeline::graph::PipelineInner;
+pub use crate::transforms::co_group_by_key::RawUnionValue;
 pub use crate::transforms::combine::combine_internals::Table as CombineTable;
 pub use crate::transforms::combine::registered::{
     CombineStage, UnknownCombineStage, registered_combine_handler,
