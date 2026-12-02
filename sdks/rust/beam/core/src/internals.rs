@@ -34,12 +34,22 @@ use crate::pipeline::resources::ResourceHints;
 use crate::pipeline::{Pipeline, URN_PAR_DO};
 use crate::values::{IsBounded, PCollection, POutput};
 
+pub use crate::metrics::scope::{process_wide_container, with_running_transform};
 pub use crate::transforms::create::create_handler;
 pub use crate::transforms::dofn::context::{
     BundleFinalizerCollector, HandlerContext, PendingFinalizer, ResidualApplication,
     ResidualCollector,
 };
 pub use crate::transforms::dofn::outputs::{Emitter, OutputDeclarer};
+pub use crate::transforms::dofn::sdf::dynamic_split::{
+    DynamicSplitGuard, DynamicSplitHandler, DynamicSplitRegistrar, DynamicSplitResult,
+    SdfDynamicSplitter,
+};
+pub use crate::transforms::dofn::sdf::handler::SplittableDoFnHandler;
+pub use crate::transforms::dofn::sdf::stages::{
+    SdfPairWithRestrictionHandler, SdfProcessSizedElementsHandler,
+    SdfTruncateSizedRestrictionsHandler,
+};
 pub use crate::transforms::dofn::side_input::{
     ScopedSideInputReader, SideInputElements, SideInputError, SideInputReader, SingletonBytes,
     extract_side_input_tags, extract_side_inputs,
@@ -75,10 +85,7 @@ pub(crate) type FastHashMap<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
 
 pub use crate::coders::display::ElementFormatter;
 pub use crate::metrics::context::MetricsContainer;
-pub use crate::metrics::scope::{
-    MetricsScope, TransformMetrics, TransformSelection, process_wide_container,
-    with_running_transform,
-};
+pub use crate::metrics::scope::{MetricsScope, TransformMetrics, TransformSelection};
 pub use crate::metrics::short_ids::ShortIdCache;
 pub use crate::metrics::system::{
     data_channel_read_index, element_count, finish_bundle_msecs, process_bundle_msecs,
