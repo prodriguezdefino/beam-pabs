@@ -167,6 +167,7 @@ dependencies = [
  "arc-swap",
  "async-trait",
  "bytes",
+ "chrono",
  "clap",
  "criterion",
  "foldhash 0.2.0",
