@@ -39,7 +39,7 @@ pub(crate) mod walk;
 pub(crate) use decode::decode_field_value;
 pub use element::{RowElementCoder, RowStructCoder};
 pub(crate) use encode::encode_field_value;
-pub(crate) use skip::skip_field_value;
+pub(crate) use skip::{FieldWire, field_wire, skip_field_value};
 pub use walk::{RowOps, RowVisitor, RowWalk, WireValue};
 
 use std::io::{self, Error as IoError, ErrorKind};
@@ -113,7 +113,7 @@ impl RowCoder {
     }
 
     /// Moves `cursor` past one row encoded with `schema`, with no [`Row`] and no copy of the
-    /// field values. Measures a row where the stream has no length prefix for it.
+    /// field values. It allocates only for a schema that sets encoding positions.
     ///
     /// # Errors
     ///
@@ -121,14 +121,13 @@ impl RowCoder {
     /// can wait for the next chunk. [`ErrorKind::InvalidData`] if the field count is not the
     /// field count of `schema`, or an element count is negative.
     pub fn skip_row(schema: &Schema, cursor: &mut &[u8]) -> io::Result<()> {
-        let null_bits = read_row_header(schema.num_fields(), cursor).map_err(into_io_error)?;
+        let num_fields = schema.num_fields();
+        let null_bits = read_row_header(num_fields, cursor).map_err(into_io_error)?;
         let order = encoding_order(schema);
-        let field_at = |position: usize| order.as_ref().map_or(position, |o| o[position]);
-        (0..schema.num_fields())
+        (0..num_fields)
             .filter(|&position| !bit_is_null(null_bits, position))
-            .try_for_each(|position| {
-                skip_field_value(&schema.fields[field_at(position)].field_type, cursor)
-            })
+            .map(|position| order.as_ref().map_or(position, |o| o[position]))
+            .try_for_each(|index| skip_field_value(&schema.fields[index].field_type, cursor))
     }
 }
 
