@@ -22,6 +22,43 @@
 //! A native Rust SDK for writing portable [Apache Beam](https://beam.apache.org/) pipelines.
 //! Pipelines depend on this crate only. It re-exports the SDK crates, and its features
 //! select the optional ones.
+//!
+//! # Link-time registration
+//!
+//! Filesystems and runners register through [`inventory`], which sees only the crates
+//! that the linker keeps. Rust drops an rlib that nothing refers to, so this crate holds
+//! a `use ... as _` for each optional dependency. Then you do not have to name those
+//! crates only to keep them linked.
+//!
+//! [`inventory`]: https://docs.rs/inventory
 
 pub use beam_core::*;
 pub use beam_model as model;
+
+#[cfg(feature = "harness")]
+pub mod logging {
+    pub use beam_harness::logging::init_logging;
+}
+
+
+/// Force-links optional dependencies so that their `inventory` registrations stay.
+///
+/// Downstream crates often import only `beam::prelude::*` and omit direct references
+/// to `beam::io::*`. This module forces the linker to retain the registration symbols
+/// from enabled feature crates.
+mod link {
+
+    #[cfg(feature = "harness")]
+    pub(crate) use beam_harness as _;
+}
+
+/// All that an ordinary pipeline needs.
+///
+/// Holds the core prelude (`apply` style: `pcoll.apply(Map::new(..))`),
+/// and [`run`](beam_core::runners::run).
+pub mod prelude {
+    pub use beam_core::prelude::*;
+
+
+    pub use beam_core::runners::run;
+}

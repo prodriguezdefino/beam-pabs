@@ -19,16 +19,104 @@
 
 //! Unit tests for `LoggingClient` micro-batching, buffering, flushing, and shutdown drain.
 
-use std::time::Duration;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use tokio::sync::mpsc;
+use tokio::net::TcpListener;
+use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
+use tokio_stream::Stream;
+use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
+use tonic::{Request, Response, Status, Streaming};
 
+use beam::options::HarnessOptions;
 use beam_harness::logging::{
-    BeamFnLoggingHandle, LOG_QUEUE_BATCHES, LOG_QUEUE_ENTRIES, LoggingClient,
+    BeamFnLoggingHandle, LOG_QUEUE_BATCHES, LOG_QUEUE_ENTRIES, LoggingClient, global_handle,
 };
-use beam_model::fn_execution::{LogEntry, log_entry};
+use beam_harness::worker::Worker;
+use beam_model::fn_execution::beam_fn_control_server::{BeamFnControl, BeamFnControlServer};
+use beam_model::fn_execution::beam_fn_logging_server::{BeamFnLogging, BeamFnLoggingServer};
+use beam_model::fn_execution::{
+    GetProcessBundleDescriptorRequest, InstructionRequest, InstructionResponse, LogControl,
+    LogEntry, ProcessBundleDescriptor, log_entry,
+};
 
 use crate::common::within;
+
+type Replies<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
+
+#[derive(Clone, Default)]
+struct SlowLoggingRunner {
+    logging_connected: Arc<Notify>,
+    control_connected: Arc<Notify>,
+    close_control: Arc<Notify>,
+    received: Arc<Mutex<Vec<String>>>,
+    saw_eof: Arc<AtomicBool>,
+    close_logging_immediately: bool,
+}
+
+#[tonic::async_trait]
+impl BeamFnControl for SlowLoggingRunner {
+    type ControlStream = Replies<InstructionRequest>;
+
+    async fn control(
+        &self,
+        request: Request<Streaming<InstructionResponse>>,
+    ) -> Result<Response<Self::ControlStream>, Status> {
+        let mut responses = request.into_inner();
+        tokio::spawn(async move { while let Ok(Some(_)) = responses.message().await {} });
+        let (tx, rx) = mpsc::channel(1);
+        let close_control = Arc::clone(&self.close_control);
+        self.control_connected.notify_one();
+        tokio::spawn(async move {
+            close_control.notified().await;
+            drop(tx);
+        });
+        Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
+    }
+
+    async fn get_process_bundle_descriptor(
+        &self,
+        _request: Request<GetProcessBundleDescriptorRequest>,
+    ) -> Result<Response<ProcessBundleDescriptor>, Status> {
+        Err(Status::unimplemented("not used"))
+    }
+}
+
+#[tonic::async_trait]
+impl BeamFnLogging for SlowLoggingRunner {
+    type LoggingStream = Replies<LogControl>;
+
+    async fn logging(
+        &self,
+        request: Request<Streaming<log_entry::List>>,
+    ) -> Result<Response<Self::LoggingStream>, Status> {
+        let mut inbound = request.into_inner();
+        let (tx, rx) = mpsc::channel(1);
+        let received = Arc::clone(&self.received);
+        let saw_eof = Arc::clone(&self.saw_eof);
+        let close_immediately = self.close_logging_immediately;
+        self.logging_connected.notify_one();
+        if close_immediately {
+            drop(tx);
+            return Ok(Response::new(Box::pin(ReceiverStream::new(rx))));
+        }
+        tokio::spawn(async move {
+            while let Ok(Some(batch)) = inbound.message().await {
+                // Delay each batch so shutdown must wait for the wire drain to finish.
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                received
+                    .lock()
+                    .expect("received lock")
+                    .extend(batch.log_entries.into_iter().map(|entry| entry.message));
+            }
+            saw_eof.store(true, Ordering::SeqCst);
+            drop(tx);
+        });
+        Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
+    }
+}
 
 #[tokio::test]
 async fn test_logging_client_micro_batching() {
@@ -263,4 +351,126 @@ async fn a_flush_requested_while_the_batching_task_is_busy_waits_for_its_entries
         received, expected,
         "once flush returns, every entry logged before it has been sent, in order"
     );
+}
+
+/// Serializes tests that install a process-wide worker client on `global_handle()`.
+static GLOBAL_LOGGING_TEST_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
+
+#[tokio::test]
+async fn shutdown_waits_for_queued_log_batches_to_arrive_on_a_slow_stream() {
+    let _guard = GLOBAL_LOGGING_TEST_LOCK.lock().await;
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind local port");
+    let addr = listener.local_addr().expect("local addr").to_string();
+    let runner = SlowLoggingRunner::default();
+    let logging_connected = Arc::clone(&runner.logging_connected);
+    let control_connected = Arc::clone(&runner.control_connected);
+    let close_control = Arc::clone(&runner.close_control);
+    let received = Arc::clone(&runner.received);
+    let saw_eof = Arc::clone(&runner.saw_eof);
+
+    let server = tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(BeamFnControlServer::new(runner.clone()))
+            .add_service(BeamFnLoggingServer::new(runner))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .expect("mock logging server failed");
+    });
+
+    let worker = Worker::new(HarnessOptions {
+        id: Some("worker-slow-log".to_string()),
+        control_endpoint: Some(addr.clone()),
+        logging_endpoint: Some(addr),
+        ..Default::default()
+    });
+    let worker_task = tokio::spawn(async move { worker.run().await });
+
+    within("logging stream to connect", logging_connected.notified()).await;
+    within("control stream to connect", control_connected.notified()).await;
+
+    const QUEUED: usize = 250;
+    for i in 0..QUEUED {
+        global_handle().send(LogEntry {
+            severity: log_entry::severity::Enum::Info as i32,
+            message: format!("queued-{i}"),
+            ..Default::default()
+        });
+    }
+    close_control.notify_one();
+
+    let result = within("worker shutdown to drain slow logging stream", worker_task)
+        .await
+        .expect("worker task");
+    assert!(result.is_ok(), "{result:?}");
+
+    assert!(
+        saw_eof.load(Ordering::SeqCst),
+        "shutdown must close the logging stream and wait for the slow server to finish reading"
+    );
+    let messages = received.lock().expect("received lock").clone();
+    for i in 0..QUEUED {
+        let expected = format!("queued-{i}");
+        assert!(
+            messages.contains(&expected),
+            "missing '{expected}' after shutdown; received {} entries",
+            messages.len()
+        );
+    }
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn shutdown_wakes_reconnect_backoff_when_logging_stream_closes_early() {
+    let _guard = GLOBAL_LOGGING_TEST_LOCK.lock().await;
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind local port");
+    let addr = listener.local_addr().expect("local addr").to_string();
+    let runner = SlowLoggingRunner {
+        close_logging_immediately: true,
+        ..Default::default()
+    };
+    let logging_connected = Arc::clone(&runner.logging_connected);
+    let control_connected = Arc::clone(&runner.control_connected);
+    let close_control = Arc::clone(&runner.close_control);
+
+    let server = tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(BeamFnControlServer::new(runner.clone()))
+            .add_service(BeamFnLoggingServer::new(runner))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .expect("mock logging server failed");
+    });
+
+    let worker = Worker::new(HarnessOptions {
+        id: Some("worker-early-log-eof".to_string()),
+        control_endpoint: Some(addr.clone()),
+        logging_endpoint: Some(addr),
+        ..Default::default()
+    });
+    let worker_task = tokio::spawn(async move { worker.run().await });
+
+    within("logging stream to connect", logging_connected.notified()).await;
+    within("control stream to connect", control_connected.notified()).await;
+    // Allow the logging task to observe immediate EOF and enter the reconnect backoff sleep.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let shutdown_started = Instant::now();
+    close_control.notify_one();
+
+    let result = within("worker shutdown to wake reconnect backoff", worker_task)
+        .await
+        .expect("worker task");
+    assert!(result.is_ok(), "{result:?}");
+    let elapsed = shutdown_started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(400),
+        "shutdown slept in logging reconnect backoff ({elapsed:?})"
+    );
+
+    server.abort();
 }
