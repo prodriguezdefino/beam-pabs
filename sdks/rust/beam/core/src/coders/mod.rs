@@ -75,6 +75,8 @@ pub const URN_GLOBAL_WINDOW: &str = "beam:coder:global_window:v1";
 pub const URN_INTERVAL_WINDOW: &str = "beam:coder:interval_window:v1";
 /// Standard Runner API URN for the nullable wrapper coder.
 pub const URN_NULLABLE: &str = "beam:coder:nullable:v1";
+/// Standard Runner API URN for the sharded key coder.
+pub const URN_SHARDED_KEY: &str = "beam:coder:sharded_key:v1";
 /// Standard Runner API URN for the windowed value coder.
 pub const URN_WINDOWED_VALUE: &str = "beam:coder:windowed_value:v1";
 /// Standard Runner API URN for the parameterized windowed value coder.
@@ -108,6 +110,7 @@ pub const SUPPORTED_CODER_URNS: &[&str] = &[
     URN_GLOBAL_WINDOW,
     URN_INTERVAL_WINDOW,
     URN_NULLABLE,
+    URN_SHARDED_KEY,
     URN_WINDOWED_VALUE,
     URN_PARAM_WINDOWED_VALUE,
     URN_TIMER,

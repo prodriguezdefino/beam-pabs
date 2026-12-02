@@ -1245,7 +1245,7 @@ fn tuple_resolve_field_map_reconciles_all_components() {
     assert!(<(i64, MapErr, MapSame)>::resolve_field_map(&schema).is_err());
 
     // Sibling composites delegate resolve_field_map.
-    use beam_core::coders::{BeamIterable, LengthPrefixed};
+    use beam_core::coders::{BeamIterable, LengthPrefixed, ShardedKey};
     assert_eq!(<(i64, i64)>::resolve_field_map(&schema).unwrap(), None);
     assert_eq!(
         <(MapSame, i64)>::resolve_field_map(&schema).unwrap(),
@@ -1280,6 +1280,10 @@ fn tuple_resolve_field_map_reconciles_all_components() {
         <LengthPrefixed<MapByName>>::resolve_field_map(&schema).unwrap(),
         Some(FieldMap::ByName(Arc::from([Some(0)])))
     );
+    assert_eq!(
+        <ShardedKey<MapSame>>::resolve_field_map(&schema).unwrap(),
+        Some(FieldMap::Same)
+    );
 
     // Nested conflicts absorb agreeing siblings instead of leaking a sibling's FieldMap.
     assert_eq!(
@@ -1304,6 +1308,10 @@ fn tuple_resolve_field_map_reconciles_all_components() {
     );
     assert_eq!(
         <(LengthPrefixed<(MapSame, MapByName)>, MapSame)>::resolve_field_map(&schema).unwrap(),
+        None
+    );
+    assert_eq!(
+        <(ShardedKey<(MapSame, MapByName)>, MapSame)>::resolve_field_map(&schema).unwrap(),
         None
     );
     assert_eq!(
