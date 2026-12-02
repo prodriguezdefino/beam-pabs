@@ -41,6 +41,7 @@ use crate::windowing::is_globally_windowed;
 pub struct CombineGlobally<CF> {
     combine_fn: Arc<CF>,
     insert_default: bool,
+    fanout: usize,
 }
 
 impl<CF: CombineFn> CombineGlobally<CF> {
@@ -49,6 +50,7 @@ impl<CF: CombineFn> CombineGlobally<CF> {
         Self {
             combine_fn: Arc::new(combine_fn),
             insert_default: true,
+            fanout: 1,
         }
     }
 
@@ -60,6 +62,15 @@ impl<CF: CombineFn> CombineGlobally<CF> {
     /// no time for the default.
     pub fn without_defaults(mut self) -> Self {
         self.insert_default = false;
+        self
+    }
+
+    /// Splits the input across `fanout` intermediate shards before the final merge.
+    ///
+    /// Each bundle picks one shard in `0..fanout`, so the spread grows with the number of
+    /// bundles. Values `0` and `1` turn fanout off.
+    pub fn with_fanout(mut self, fanout: usize) -> Self {
+        self.fanout = fanout;
         self
     }
 }
@@ -114,14 +125,17 @@ where
     fn populate_display_data(&self, builder: &mut DisplayDataBuilder) {
         builder.add_text("transform", "CombineGlobally");
         builder.add_text("combine_fn", std::any::type_name::<CF>());
+        if self.fanout > 1 {
+            builder.add_integer("fanout", i64::try_from(self.fanout).unwrap_or(i64::MAX));
+        }
     }
 
     fn expand(self, input: &PCollection<CF::Input>) -> PCollection<CF::Output> {
         let pipeline = input.pipeline();
         let output = self.expand_steps(input);
 
-        // The composite carries the payload of its `CombinePerKey`, so a runner can see the
-        // global combine and its combine function.
+        // Single-stage global combines carry the payload of their `CombinePerKey`. A
+        // fanned-out combine leaves the outer spec unset so runners keep both stages.
         let payload = {
             let lock = pipeline.lock();
             let first = lock
@@ -134,9 +148,10 @@ where
                 .filter_map(|t| t.spec.as_ref())
                 .find(|spec| spec.urn == URN_COMBINE_PER_KEY)
                 .map(|spec| spec.payload.clone())
-                .unwrap_or_default()
         };
-        pipeline.record_composite_spec(URN_COMBINE_GLOBALLY, payload);
+        if let Some(payload) = payload {
+            pipeline.record_composite_spec(URN_COMBINE_GLOBALLY, payload);
+        }
         output
     }
 }
@@ -148,7 +163,8 @@ impl<CF: CombineFn> CombineGlobally<CF> {
             .apply("KeyWithVoid", Map::new(|element: CF::Input| ((), element)))
             .apply(
                 "Combine",
-                CombinePerKey::shared(Arc::clone(&self.combine_fn)),
+                CombinePerKey::shared(Arc::clone(&self.combine_fn))
+                    .with_hot_key_fanout(self.fanout),
             )
             .apply(
                 "ExtractValues",
