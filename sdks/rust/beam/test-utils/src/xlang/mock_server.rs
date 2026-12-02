@@ -17,21 +17,15 @@
  * under the License.
  */
 
-//! The mock expansion service of the cross-language tests, and renderers that compare
-//! schemas and rows with literal fixtures.
-//!
-//! One [`MockExpansionService`] covers every test. Its options select the behavior that a test
-//! checks: which targets it expands ([`Route`]), whether it rejects unexpected requests
-//! ([`strict`](MockExpansionService::strict)), and how it names the outputs ([`OutputIds`]).
+//! Mock gRPC `ExpansionService` and splicing assertions for cross-language tests.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use beam::coders::URN_ROW;
 use beam::internals::PipelineInternals;
 use beam::pipeline::Pipeline;
-use beam::schema::{Field, FieldType, FieldValue, Row, Schema, TypeInfo};
+use beam::schema::{Row, Schema};
 use beam::values::IsBounded;
 use beam_model::expansion::expansion_service_server::{ExpansionService, ExpansionServiceServer};
 use beam_model::expansion::{
@@ -39,106 +33,16 @@ use beam_model::expansion::{
     ExpansionResponse,
 };
 use beam_model::pipeline as proto;
-use prost::Message;
 use tonic::{Request, Response, Status};
 
+use super::render::try_decode_payload;
+
 /// Environment ID attached to every expanded transform.
-pub const MOCK_ENV_ID: &str = "env_mock";
+const MOCK_ENV_ID: &str = "env_mock";
 /// URN of the environment returned in response components.
-pub const MOCK_ENV_URN: &str = "beam:env:mock:v1";
+const MOCK_ENV_URN: &str = "beam:env:mock:v1";
 
 const URN_MANAGED: &str = "beam:transform:managed:v1";
-
-// ---------------------------------------------------------------------------
-// Schema and row renderers
-// ---------------------------------------------------------------------------
-
-/// Renders a field type such as `ARRAY<STRING>?` (`?` = nullable), to compare schemas with
-/// literal fixtures without depending on IDs.
-pub fn type_str(ft: &FieldType) -> String {
-    let base = match &ft.type_info {
-        TypeInfo::Atomic(a) => a.to_string(),
-        TypeInfo::Array(e) => format!("ARRAY<{}>", type_str(e)),
-        TypeInfo::Iterable(e) => format!("ITERABLE<{}>", type_str(e)),
-        TypeInfo::Map(k, v) => format!("MAP<{}, {}>", type_str(k), type_str(v)),
-        TypeInfo::Row(s) => format!(
-            "ROW<{}>",
-            s.fields
-                .iter()
-                .map(|f| format!("{}: {}", f.name, type_str(&f.field_type)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        TypeInfo::Logical { urn, .. } => format!("LOGICAL<{urn}>"),
-    };
-    if ft.nullable {
-        format!("{base}?")
-    } else {
-        base
-    }
-}
-
-/// `(name, type)` of each top-level field, in schema order.
-pub fn describe(schema: &Schema) -> Vec<(String, String)> {
-    schema
-        .fields
-        .iter()
-        .map(|f| (f.name.clone(), type_str(&f.field_type)))
-        .collect()
-}
-
-/// Converts a literal fixture into the shape returned by [`describe`].
-pub fn fixture(fields: &[(&str, &str)]) -> Vec<(String, String)> {
-    fields
-        .iter()
-        .map(|(n, t)| (n.to_string(), t.to_string()))
-        .collect()
-}
-
-/// `(name, value)` of each top-level field, in schema order.
-pub fn values(row: &Row) -> Vec<(String, Option<FieldValue>)> {
-    row.schema()
-        .fields
-        .iter()
-        .map(|f| (f.name.clone(), row.get_value(&f.name).cloned().flatten()))
-        .collect()
-}
-
-/// A non-null STRING field value.
-pub fn string_value(v: &str) -> Option<FieldValue> {
-    Some(FieldValue::String(v.to_string()))
-}
-
-/// A non-null ARRAY<STRING> field value.
-pub fn string_array(items: &[&str]) -> Option<FieldValue> {
-    Some(FieldValue::Array(
-        items.iter().map(|i| string_value(i)).collect(),
-    ))
-}
-
-/// `{output: <tag>}` row of an `ErrorHandling` config field.
-pub fn error_handling(tag: &str) -> Option<FieldValue> {
-    let schema = Arc::new(Schema::new(vec![Field::new("output", FieldType::string())]));
-    Some(FieldValue::Row(
-        Row::new(schema, vec![string_value(tag)]).expect("error_handling row"),
-    ))
-}
-
-/// Decodes a `SchemaTransformPayload` into its identifier and configuration row.
-pub fn decode_payload(payload: &[u8]) -> (String, Row) {
-    try_decode_payload(payload).expect("valid SchemaTransformPayload")
-}
-
-fn try_decode_payload(payload: &[u8]) -> Option<(String, Row)> {
-    let payload = proto::SchemaTransformPayload::decode(payload).ok()?;
-    let schema: Schema = payload.configuration_schema?.try_into().ok()?;
-    let row = Row::from_row_bytes(&Arc::new(schema), &payload.configuration_row).ok()?;
-    Some((payload.identifier, row))
-}
-
-// ---------------------------------------------------------------------------
-// Mock expansion service
-// ---------------------------------------------------------------------------
 
 /// What the mock does with a transform: the output tags it returns, and whether the
 /// transform consumes the `input` tag.
@@ -238,7 +142,7 @@ pub struct SeenExpansion {
     pub inputs: HashMap<String, String>,
 }
 
-pub type SeenExpansions = Arc<Mutex<Vec<SeenExpansion>>>;
+type SeenExpansions = Arc<Mutex<Vec<SeenExpansion>>>;
 
 /// A mock expansion service. Each transform gets the [`Route`] of its target: the
 /// `SchemaTransformPayload` identifier, or the `transform_identifier` of a Managed payload.
@@ -422,7 +326,6 @@ impl MockExpansionService {
 
         let addr = addr_rx.recv().expect("recv server addr");
         MockExpansionServer {
-            addr,
             endpoint: format!("http://{addr}"),
             seen,
             shutdown_tx: Some(shutdown_tx),
@@ -543,7 +446,6 @@ impl ExpansionService for MockExpansionService {
 
 /// Handle to a running mock expansion server. Dropping it stops the server.
 pub struct MockExpansionServer {
-    addr: SocketAddr,
     endpoint: String,
     seen: SeenExpansions,
     shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
@@ -551,11 +453,6 @@ pub struct MockExpansionServer {
 }
 
 impl MockExpansionServer {
-    /// Returns the socket address the server is listening on.
-    pub fn addr(&self) -> SocketAddr {
-        self.addr
-    }
-
     /// Returns the HTTP endpoint string.
     pub fn endpoint(&self) -> &str {
         &self.endpoint
@@ -567,7 +464,7 @@ impl MockExpansionServer {
     }
 
     /// Shuts down the server.
-    pub fn shutdown(&mut self) {
+    fn shutdown(&mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }

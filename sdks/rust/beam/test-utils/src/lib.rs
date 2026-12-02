@@ -26,6 +26,7 @@
     reason = "test-support crate; a failure fails the test"
 )]
 
+pub mod managed_schema;
 pub mod mock_fn_api;
 pub mod mock_job_service;
 pub(crate) mod timeout;
