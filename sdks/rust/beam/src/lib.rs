@@ -83,6 +83,9 @@ pub mod io {
 pub mod runners {
     pub use beam_core::runners::*;
 
+    #[cfg(feature = "dataflow")]
+    pub use beam_runner_dataflow as dataflow;
+
     #[cfg(feature = "portable")]
     pub use beam_runner_portable as portable;
 
@@ -104,6 +107,9 @@ mod link {
 
     #[cfg(feature = "harness")]
     pub(crate) use beam_harness as _;
+
+    #[cfg(feature = "dataflow")]
+    pub(crate) use beam_runner_dataflow as _;
 
     #[cfg(feature = "portable")]
     pub(crate) use beam_runner_portable as _;

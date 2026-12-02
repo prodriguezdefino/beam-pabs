@@ -97,6 +97,7 @@ dependencies = [
  "apache-beam-io-file",
  "apache-beam-io-gcp",
  "apache-beam-model",
+ "apache-beam-runner-dataflow",
  "apache-beam-runner-portable",
  "apache-beam-runner-prism",
  "apache-beam-testing",
