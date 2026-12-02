@@ -25,16 +25,16 @@ use beam::options::PipelineOptionGroup;
 use beam::retry::Backoff;
 use beam_io_gcp::options::GcpOptions;
 
-pub use beam::pipeline::{OPTION_NAMESPACE_CORE, OPTION_NAMESPACE_RUNNER};
+pub(crate) use beam::pipeline::{OPTION_NAMESPACE_CORE, OPTION_NAMESPACE_RUNNER};
 
-/// Google Cloud options namespace, owned by `apache-beam-io-gcp`.
-pub const OPTION_NAMESPACE_GCP: &str = GcpOptions::NAMESPACE;
+/// Display data namespace for Google Cloud Platform options.
+pub(crate) const OPTION_NAMESPACE_GCP: &str = GcpOptions::NAMESPACE;
 
-/// Dataflow runner options namespace.
-pub const OPTION_NAMESPACE_DATAFLOW: &str = "beam:option:dataflow:v1";
+/// Display data namespace for Dataflow runner options.
+pub(crate) const OPTION_NAMESPACE_DATAFLOW: &str = "beam:option:dataflow:v1";
 
 /// Current Apache Beam SDK version, matching Beam release stream (>= 2.21.0 required by Dataflow).
-pub use beam::pipeline::BEAM_SDK_VERSION;
+pub(crate) use beam::pipeline::BEAM_SDK_VERSION;
 
 /// Default Dataflow v1b3 API endpoint.
 pub const DEFAULT_DATAFLOW_ENDPOINT: &str = "https://dataflow.googleapis.com";
@@ -66,8 +66,8 @@ pub const STAGED_MODEL_NAME: &str = "model";
 
 /// Environment & Agent Metadata
 pub const DEFAULT_DATAFLOW_MAJOR_VERSION: &str = "6";
-pub const DATAFLOW_USER_AGENT_NAME: &str = "Apache Beam Rust SDK";
-pub const DATAFLOW_RUNNER_DISPLAY_NAME: &str = "DataflowRunner";
+pub(crate) const DATAFLOW_USER_AGENT_NAME: &str = "Apache Beam Rust SDK";
+pub(crate) const DATAFLOW_RUNNER_DISPLAY_NAME: &str = "DataflowRunner";
 pub const DEFAULT_RUST_ENVIRONMENT_ID: &str = "rust_env";
 
 /// Default interval between polling requests when waiting for a Dataflow job to finish.
@@ -81,7 +81,7 @@ pub const MAX_CONSECUTIVE_JOB_STATUS_ERRORS: u32 = 10;
 pub const MAX_REQUEST_ATTEMPTS: u32 = 4;
 
 /// The retries of a request: waits from 1 second, doubled before each next retry.
-pub const REQUEST_RETRY: Backoff = Backoff {
+pub(crate) const REQUEST_RETRY: Backoff = Backoff {
     attempts: MAX_REQUEST_ATTEMPTS,
     initial: Duration::from_secs(1),
     max: Duration::from_secs(60),
@@ -100,3 +100,6 @@ pub const JOB_STATE_DRAINED: &str = "JOB_STATE_DRAINED";
 pub const JOB_STATE_PENDING: &str = "JOB_STATE_PENDING";
 pub const JOB_STATE_CANCELLING: &str = "JOB_STATE_CANCELLING";
 pub const JOB_STATE_QUEUED: &str = "JOB_STATE_QUEUED";
+
+/// Error importance level for Dataflow job messages.
+pub const JOB_MESSAGE_ERROR: &str = "JOB_MESSAGE_ERROR";
