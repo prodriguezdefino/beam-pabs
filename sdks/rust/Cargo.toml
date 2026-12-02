@@ -22,6 +22,7 @@ members = [
     "beam/model",
     "beam/derive",
     "beam/core",
+    "beam/io/gcp/core",
     "beam/test-utils",
     "beam/harness",
 ]
@@ -88,6 +89,11 @@ tokio = { version = "1.40", features = ["full", "test-util"] }
 tokio-stream = "0.1"
 async-trait = "0.1"
 bytes = "1.7"
+google-cloud-auth = "1.16.0"
+google-cloud-gax = "1.14.0"
+google-cloud-gax-internal = { version = "=0.7.21", default-features = false, features = ["_internal-grpc-client", "_internal-grpc-server-streaming"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+http = "1"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 thiserror = "2"
@@ -111,6 +117,7 @@ beam = { package = "apache-beam", path = "beam", version = "2.79.0-SNAPSHOT" }
 beam_core = { package = "apache-beam-core", path = "beam/core", version = "2.79.0-SNAPSHOT" }
 beam_model = { package = "apache-beam-model", path = "beam/model", version = "2.79.0-SNAPSHOT" }
 beam_harness = { package = "apache-beam-harness", path = "beam/harness", version = "2.79.0-SNAPSHOT" }
+beam_gcp_core = { package = "apache-beam-gcp-core", path = "beam/io/gcp/core", version = "2.79.0-SNAPSHOT" }
 beam_test_utils = { package = "apache-beam-test-utils", path = "beam/test-utils", version = "2.79.0-SNAPSHOT" }
 beam_derive = { package = "apache-beam-derive", path = "beam/derive", version = "2.79.0-SNAPSHOT" }
 
