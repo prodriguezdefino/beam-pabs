@@ -58,6 +58,7 @@ destination-cache = ["dep:moka"]
 tokio = { workspace = true, features = ["full"] }
 beam_core = { package = "apache-beam-core", path = ".", features = ["derive", "destination-cache"] }
 beam_model = { workspace = true }
+proptest = { workspace = true }
 beam_test_utils = { workspace = true }
 # Integration tests only (core/tests/*.rs): `testing` depends on this crate, so it
 # cannot be used from `#[cfg(test)]` modules inside core/src.
@@ -65,7 +66,6 @@ beam_testing = { workspace = true, features = ["prism"] }
 serde = { workspace = true }
 tokio-stream = { workspace = true }
 tracing-subscriber = { workspace = true }
-proptest = { workspace = true }
 serde-saphyr = { workspace = true }
 
 [lints]
