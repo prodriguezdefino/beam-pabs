@@ -27,9 +27,9 @@ use beam::options::PipelineOptions;
 use beam::pipeline::{
     Pipeline, URN_ARTIFACT_TYPE_FILE, URN_ENV_EXTERNAL, URN_RUST_ARTIFACT_ROLE_WORKER_BINARY,
 };
-use beam::prelude::*;
 use beam::runners::{JobHandle, JobState, PipelineResult, PipelineRunner, RunnerError};
 use beam::transforms::PeriodicImpulse;
+use beam_fluent::prelude::*;
 use beam_model::job_management::artifact_staging_service_server::{
     ArtifactStagingService, ArtifactStagingServiceServer,
 };
@@ -65,13 +65,10 @@ fn ticking_pipeline() -> Pipeline {
     let p = Pipeline::new();
     let _ = p
         .apply("Ticks", PeriodicImpulse::new(Duration::from_millis(20)))
-        .apply(
-            "CountTicks",
-            Map::new(|tick: i64| {
-                Metrics::counter("handle", "ticks").inc();
-                tick
-            }),
-        );
+        .map("CountTicks", |tick: i64| {
+            Metrics::counter("handle", "ticks").inc();
+            tick
+        });
     p
 }
 
@@ -80,13 +77,10 @@ fn counting_pipeline() -> Pipeline {
     let p = Pipeline::new();
     let _ = p
         .apply("Create", Create::new((1i64..=5).collect::<Vec<_>>()))
-        .apply(
-            "CountElements",
-            Map::new(|x: i64| {
-                Metrics::counter("handle", "elements").inc();
-                x
-            }),
-        );
+        .map("CountElements", |x: i64| {
+            Metrics::counter("handle", "elements").inc();
+            x
+        });
     p
 }
 

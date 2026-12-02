@@ -40,6 +40,9 @@ pub mod logging {
     pub use beam_harness::logging::init_logging;
 }
 
+#[cfg(feature = "fluent")]
+pub use beam_fluent as fluent;
+
 #[cfg(feature = "testing")]
 pub use beam_testing as testing;
 
@@ -76,6 +79,9 @@ mod link {
 /// [`run`](beam_core::runners::run) and [`submit`](beam_core::runners::submit).
 pub mod prelude {
     pub use beam_core::prelude::*;
+
+    #[cfg(feature = "fluent")]
+    pub use beam_fluent::prelude::*;
 
 
     pub use beam_core::runners::{run, submit};
