@@ -44,7 +44,8 @@ use beam_model::fn_execution::{
 
 use crate::grpc;
 pub use inbound::{
-    DataChannelState, INBOUND_QUEUE_CHUNKS, InboundReceiver, UNREGISTERED_DATA_TIMEOUT, lock_state,
+    DataChannelState, INBOUND_BASE_BYTES, INBOUND_QUEUE_CHUNKS, InboundReceiver,
+    UNREGISTERED_DATA_TIMEOUT, lock_state,
 };
 use inbound::{InboundLimit, deliver};
 use outbound::Senders;
