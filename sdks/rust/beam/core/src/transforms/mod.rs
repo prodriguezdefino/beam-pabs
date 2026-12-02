@@ -46,6 +46,7 @@ mod group_by_key;
 pub(crate) mod handler;
 mod impulse;
 mod inspect;
+mod join;
 mod map;
 mod partition;
 mod periodic_impulse;
@@ -87,6 +88,9 @@ pub use group_by_key::GroupByKey;
 pub(crate) use handler::{BundleHandler, ElementSink, HandlerInstance, TransformFn, TypedElement};
 pub use impulse::Impulse;
 pub use inspect::Inspect;
+pub use join::{
+    BroadcastInnerJoin, BroadcastLeftJoin, FullOuterJoin, InnerJoin, LeftJoin, RightJoin,
+};
 pub use map::Map;
 pub use partition::Partition;
 pub use periodic_impulse::PeriodicImpulse;
