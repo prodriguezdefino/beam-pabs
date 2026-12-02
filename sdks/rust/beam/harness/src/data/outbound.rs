@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::{self, error::TrySendError};
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tracing::warn;
 
@@ -101,8 +102,27 @@ pub(super) async fn send_reporting_stall(
     }
 }
 
+/// Outbound stream senders of one bundle, avoiding heap allocation for zero or one stream.
+pub(super) enum Senders {
+    Empty,
+    One(mpsc::Sender<Elements>),
+    Many(Vec<mpsc::Sender<Elements>>),
+}
+
+impl Senders {
+    fn get(&self, index: usize) -> Option<&mpsc::Sender<Elements>> {
+        match self {
+            Self::Empty => None,
+            Self::One(sender) if index == 0 => Some(sender),
+            Self::One(_) => None,
+            Self::Many(senders) => senders.get(index),
+        }
+    }
+}
+
 struct SinkBuffer {
     id: String,
+    sender: usize,
     buf: Vec<u8>,
 }
 
@@ -141,6 +161,7 @@ impl SinkBuffer {
 struct TimerBuffer {
     transform_id: String,
     family_id: String,
+    sender: usize,
     buf: Vec<u8>,
 }
 
@@ -183,14 +204,70 @@ fn is_non_empty(elements: &Elements) -> bool {
     !elements.data.is_empty() || !elements.timers.is_empty()
 }
 
+fn group_by_sender(
+    count: usize,
+    data: impl IntoIterator<Item = (usize, ElementData)>,
+    timers: impl IntoIterator<Item = (usize, ElementTimers)>,
+) -> Vec<Elements> {
+    let mut batches = vec![Elements::default(); count];
+    data.into_iter().for_each(|(idx, chunk)| {
+        if let Some(target) = batches.get_mut(idx) {
+            target.data.push(chunk);
+        }
+    });
+    timers.into_iter().for_each(|(idx, chunk)| {
+        if let Some(target) = batches.get_mut(idx) {
+            target.timers.push(chunk);
+        }
+    });
+    batches
+}
+
+/// Per-sender pending queues so backpressure on one endpoint does not block sibling endpoints.
+enum Pending {
+    One(VecDeque<Elements>),
+    Many(Vec<VecDeque<Elements>>),
+}
+
+impl Pending {
+    fn for_senders(senders: &Senders) -> Self {
+        match senders {
+            Senders::Empty | Senders::One(_) => Self::One(VecDeque::new()),
+            Senders::Many(list) => Self::Many(vec![VecDeque::new(); list.len()]),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::One(queue) => queue.is_empty(),
+            Self::Many(queues) => queues.iter().all(VecDeque::is_empty),
+        }
+    }
+
+    fn total_len(&self) -> usize {
+        match self {
+            Self::One(queue) => queue.len(),
+            Self::Many(queues) => queues.iter().map(VecDeque::len).sum(),
+        }
+    }
+
+    fn queue_mut(&mut self, sender_idx: usize) -> Option<&mut VecDeque<Elements>> {
+        match self {
+            Self::One(queue) if sender_idx == 0 => Some(queue),
+            Self::One(_) => None,
+            Self::Many(queues) => queues.get_mut(sender_idx),
+        }
+    }
+}
+
 /// One bundle's outbound data.
 ///
 /// Elements go to a buffer per sink.
-/// At each [`FlushLimits::bytes`] threshold, buffers flush as one `Elements` message.
+/// At each [`FlushLimits::bytes`] threshold, buffers flush as one `Elements` message per stream.
 /// [`Outbound::finish`] sends remainder bytes with each sink's end-of-stream marker.
 /// A bundle costs one message per flush, not one per element.
 pub struct Outbound {
-    sender: mpsc::Sender<Elements>,
+    senders: Senders,
     inbound_limit: Arc<InboundLimit>,
     instruction_id: String,
     sinks: Vec<SinkBuffer>,
@@ -199,9 +276,9 @@ pub struct Outbound {
     oldest_buffered: Option<Instant>,
     flush: FlushLimits,
     has_flushed: bool,
-    /// Messages the queue had no room for, in order. Writes happen on the synchronous
-    /// element path, so these wait for the next flush or [`Outbound::drain`] and do not block.
-    pending: VecDeque<Elements>,
+    /// Messages whose target queue had no room, in order per stream. Writes happen on the
+    /// synchronous element path, so these wait for the next flush or [`Outbound::drain`].
+    pending: Pending,
 }
 
 impl Outbound {
@@ -213,23 +290,51 @@ impl Outbound {
         timer_families: impl IntoIterator<Item = (&'a str, &'a str)>,
         flush: FlushLimits,
     ) -> Self {
+        Self::with_senders(
+            Senders::One(sender),
+            inbound_limit,
+            instruction_id,
+            sink_ids.into_iter().map(|id| (id, 0)),
+            timer_families.into_iter().map(|(t, f)| (t, f, 0)),
+            flush,
+        )
+    }
+
+    pub(super) fn with_senders<'a>(
+        senders: Senders,
+        inbound_limit: Arc<InboundLimit>,
+        instruction_id: &str,
+        sinks: impl IntoIterator<Item = (&'a str, usize)>,
+        timers: impl IntoIterator<Item = (&'a str, &'a str, usize)>,
+        flush: FlushLimits,
+    ) -> Self {
+        let pending = Pending::for_senders(&senders);
         Self {
-            sender,
+            senders,
             inbound_limit,
             instruction_id: instruction_id.to_string(),
-            sinks: sink_ids
+            sinks: sinks
                 .into_iter()
-                .map(|id| SinkBuffer {
+                .map(|(id, sender)| SinkBuffer {
                     id: id.to_string(),
+                    sender,
                     buf: Vec::new(),
                 })
                 .collect(),
-            timers: timers_from(timer_families),
+            timers: timers
+                .into_iter()
+                .map(|(t, f, sender)| TimerBuffer {
+                    transform_id: t.to_string(),
+                    family_id: f.to_string(),
+                    sender,
+                    buf: Vec::new(),
+                })
+                .collect(),
             buffered: 0,
             oldest_buffered: None,
             flush,
             has_flushed: false,
-            pending: VecDeque::new(),
+            pending,
         }
     }
 
@@ -299,18 +404,28 @@ impl Outbound {
         !self.pending.is_empty()
     }
 
-    /// Waits until every pending message is queued.
+    /// Waits until every pending message is queued. Multi-endpoint queues drain concurrently
+    /// so backpressure on one endpoint cannot stall another.
     pub async fn drain(&mut self) -> Result<(), DataError> {
-        while let Some(elements) = self.pending.pop_front() {
-            send_reporting_stall(
-                &self.sender,
-                elements,
-                &self.inbound_limit,
-                &self.instruction_id,
-            )
-            .await?;
+        match (&self.senders, &mut self.pending) {
+            (Senders::Empty, _) => Ok(()),
+            (Senders::One(sender), Pending::One(queue)) => {
+                while let Some(elements) = queue.pop_front() {
+                    send_reporting_stall(
+                        sender,
+                        elements,
+                        &self.inbound_limit,
+                        &self.instruction_id,
+                    )
+                    .await?;
+                }
+                Ok(())
+            }
+            (Senders::Many(senders), Pending::Many(queues)) => {
+                drain_many_queues(senders, queues, &self.inbound_limit, &self.instruction_id).await
+            }
+            _ => Err(DataError::ChannelClosed),
         }
-        Ok(())
     }
 
     /// Whether output went on the data stream.
@@ -326,43 +441,59 @@ impl Outbound {
             timers,
             ..
         } = self;
-        Elements {
-            data: sinks
-                .into_iter()
-                .flat_map(|sink| sink.into_final_chunks(&instruction_id))
-                .collect(),
-            timers: timers
-                .into_iter()
-                .flat_map(|timer| timer.into_final_chunks(&instruction_id))
-                .collect(),
-        }
+        into_final_elements(&instruction_id, sinks, timers)
     }
 
-    /// Sends buffered elements and end-of-stream markers to the runner.
-    pub async fn finish(mut self) -> Result<(), DataError> {
-        self.drain().await?;
+    /// Sends pending messages, buffered elements, and end-of-stream markers to the runner.
+    pub async fn finish(self) -> Result<(), DataError> {
         let Self {
-            sender,
+            senders,
             inbound_limit,
             instruction_id,
             sinks,
             timers,
+            pending,
             ..
         } = self;
-        let elements = Elements {
-            data: sinks
-                .into_iter()
-                .flat_map(|sink| sink.into_final_chunks(&instruction_id))
-                .collect(),
-            timers: timers
-                .into_iter()
-                .flat_map(|timer| timer.into_final_chunks(&instruction_id))
-                .collect(),
-        };
-        if is_non_empty(&elements) {
-            send_reporting_stall(&sender, elements, &inbound_limit, &instruction_id).await
-        } else {
-            Ok(())
+        match (senders, pending) {
+            (Senders::Empty, _) => Ok(()),
+            (Senders::One(sender), Pending::One(mut queue)) => {
+                while let Some(elements) = queue.pop_front() {
+                    send_reporting_stall(&sender, elements, &inbound_limit, &instruction_id)
+                        .await?;
+                }
+                let final_elements = into_final_elements(&instruction_id, sinks, timers);
+                if is_non_empty(&final_elements) {
+                    send_reporting_stall(&sender, final_elements, &inbound_limit, &instruction_id)
+                        .await
+                } else {
+                    Ok(())
+                }
+            }
+            (Senders::Many(senders), Pending::Many(mut queues)) => {
+                let data = sinks.into_iter().flat_map(|sink| {
+                    let idx = sink.sender;
+                    sink.into_final_chunks(&instruction_id)
+                        .map(move |chunk| (idx, chunk))
+                });
+                let timer_chunks = timers.into_iter().flat_map(|timer| {
+                    let idx = timer.sender;
+                    timer
+                        .into_final_chunks(&instruction_id)
+                        .map(move |chunk| (idx, chunk))
+                });
+                for (queue, elements) in
+                    queues
+                        .iter_mut()
+                        .zip(group_by_sender(senders.len(), data, timer_chunks))
+                {
+                    if is_non_empty(&elements) {
+                        queue.push_back(elements);
+                    }
+                }
+                drain_many_queues(&senders, &mut queues, &inbound_limit, &instruction_id).await
+            }
+            _ => Err(DataError::ChannelClosed),
         }
     }
 
@@ -370,6 +501,21 @@ impl Outbound {
     pub fn flush(&mut self) -> Result<(), DataError> {
         self.buffered = 0;
         self.oldest_buffered = None;
+        let flushed = match &self.senders {
+            Senders::Empty => false,
+            Senders::One(_) => self.flush_single()?,
+            Senders::Many(senders) => self.flush_many(senders.len())?,
+        };
+        if flushed {
+            self.has_flushed = true;
+            if self.pending.total_len() > OUTBOUND_PENDING_MESSAGES {
+                self.block_on_pending()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn flush_single(&mut self) -> Result<bool, DataError> {
         let instruction_id = &self.instruction_id;
         let elements = Elements {
             data: self
@@ -384,74 +530,165 @@ impl Outbound {
                 .collect(),
         };
         if !is_non_empty(&elements) {
-            return Ok(());
+            return Ok(false);
         }
-        self.has_flushed = true;
-        self.send_or_hold(elements)?;
-        if self.pending.len() > OUTBOUND_PENDING_MESSAGES {
-            self.block_on_pending()?;
-        }
-        Ok(())
+        self.send_or_hold(0, elements)?;
+        Ok(true)
     }
 
-    /// Queues pending messages and then `elements` while the queue has room. Holds the rest
-    /// in order.
-    fn send_or_hold(&mut self, elements: Elements) -> Result<(), DataError> {
-        if !self.pending.is_empty() {
-            self.drain_pending_nonblocking()?;
-        }
-        if self.pending.is_empty() {
-            match self.sender.try_reserve() {
-                Ok(permit) => {
-                    permit.send(elements);
-                    return Ok(());
-                }
-                Err(TrySendError::Full(())) => {}
-                Err(TrySendError::Closed(())) => return Err(DataError::ChannelClosed),
-            }
-        }
-        self.pending.push_back(elements);
-        Ok(())
+    fn flush_many(&mut self, sender_count: usize) -> Result<bool, DataError> {
+        let instruction_id = &self.instruction_id;
+        let data = self.sinks.iter_mut().filter_map(|sink| {
+            let idx = sink.sender;
+            sink.take_chunk(instruction_id).map(|chunk| (idx, chunk))
+        });
+        let timers = self.timers.iter_mut().filter_map(|timer| {
+            let idx = timer.sender;
+            timer.take_chunk(instruction_id).map(|chunk| (idx, chunk))
+        });
+        let batches = group_by_sender(sender_count, data, timers);
+        batches
+            .into_iter()
+            .enumerate()
+            .filter(|(_, elements)| is_non_empty(elements))
+            .try_fold(false, |_, (idx, elements)| {
+                self.send_or_hold(idx, elements)?;
+                Ok(true)
+            })
     }
 
-    /// Drains as many pending messages as the queue accepts without blocking.
-    fn drain_pending_nonblocking(&mut self) -> Result<(), DataError> {
-        while !self.pending.is_empty() {
-            match self.sender.try_reserve() {
+    /// Queues pending messages for `sender_idx` and then `elements` while that queue has room.
+    /// Holds the rest in order without blocking sibling senders.
+    fn send_or_hold(&mut self, sender_idx: usize, elements: Elements) -> Result<(), DataError> {
+        let sender = self
+            .senders
+            .get(sender_idx)
+            .ok_or(DataError::ChannelClosed)?;
+        let queue = self
+            .pending
+            .queue_mut(sender_idx)
+            .ok_or(DataError::ChannelClosed)?;
+        while !queue.is_empty() {
+            match sender.try_reserve() {
                 Ok(permit) => {
-                    if let Some(held) = self.pending.pop_front() {
+                    if let Some(held) = queue.pop_front() {
                         permit.send(held);
                     }
                 }
-                Err(TrySendError::Full(())) => break,
+                Err(TrySendError::Full(())) => {
+                    queue.push_back(elements);
+                    return Ok(());
+                }
                 Err(TrySendError::Closed(())) => return Err(DataError::ChannelClosed),
             }
         }
-        Ok(())
+        match sender.try_reserve() {
+            Ok(permit) => {
+                permit.send(elements);
+                Ok(())
+            }
+            Err(TrySendError::Full(())) => {
+                queue.push_back(elements);
+                Ok(())
+            }
+            Err(TrySendError::Closed(())) => Err(DataError::ChannelClosed),
+        }
     }
 
     /// Blocks the element path until every pending message is queued. The writer runs on a
     /// bundle thread, outside the async tasks, so it can block.
     fn block_on_pending(&mut self) -> Result<(), DataError> {
         let Self {
-            sender, pending, ..
+            senders, pending, ..
         } = self;
-        pending
-            .drain(..)
-            .try_for_each(|elements| sender.blocking_send(elements))
-            .map_err(|_| DataError::ChannelClosed)
+        match pending {
+            Pending::One(queue) if queue.is_empty() => Ok(()),
+            Pending::One(queue) => {
+                let sender = senders.get(0).ok_or(DataError::ChannelClosed)?;
+                queue.drain(..).try_for_each(|elements| {
+                    sender
+                        .blocking_send(elements)
+                        .map_err(|_| DataError::ChannelClosed)
+                })
+            }
+            Pending::Many(queues) => {
+                queues
+                    .iter_mut()
+                    .enumerate()
+                    .try_for_each(|(sender_idx, queue)| {
+                        if queue.is_empty() {
+                            return Ok(());
+                        }
+                        let sender = senders.get(sender_idx).ok_or(DataError::ChannelClosed)?;
+                        queue.drain(..).try_for_each(|elements| {
+                            sender
+                                .blocking_send(elements)
+                                .map_err(|_| DataError::ChannelClosed)
+                        })
+                    })
+            }
+        }
     }
 }
 
-fn timers_from<'a>(
-    timer_families: impl IntoIterator<Item = (&'a str, &'a str)>,
-) -> Vec<TimerBuffer> {
-    timer_families
-        .into_iter()
-        .map(|(t, f)| TimerBuffer {
-            transform_id: t.to_string(),
-            family_id: f.to_string(),
-            buf: Vec::new(),
-        })
-        .collect()
+fn into_final_elements(
+    instruction_id: &str,
+    sinks: Vec<SinkBuffer>,
+    timers: Vec<TimerBuffer>,
+) -> Elements {
+    Elements {
+        data: sinks
+            .into_iter()
+            .flat_map(|sink| sink.into_final_chunks(instruction_id))
+            .collect(),
+        timers: timers
+            .into_iter()
+            .flat_map(|timer| timer.into_final_chunks(instruction_id))
+            .collect(),
+    }
+}
+
+async fn drain_many_queues(
+    senders: &[mpsc::Sender<Elements>],
+    queues: &mut [VecDeque<Elements>],
+    inbound_limit: &Arc<InboundLimit>,
+    instruction_id: &str,
+) -> Result<(), DataError> {
+    let non_empty: Vec<usize> = queues
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, q)| (!q.is_empty()).then_some(idx))
+        .collect();
+    match non_empty.as_slice() {
+        [] => Ok(()),
+        &[only] => {
+            while let Some(elements) = queues[only].pop_front() {
+                send_reporting_stall(&senders[only], elements, inbound_limit, instruction_id)
+                    .await?;
+            }
+            Ok(())
+        }
+        indices => {
+            let mut tasks = JoinSet::new();
+            for &idx in indices {
+                let sender = senders[idx].clone();
+                let queue = mem::take(&mut queues[idx]);
+                let limit = Arc::clone(inbound_limit);
+                let id = instruction_id.to_string();
+                tasks.spawn(async move {
+                    for elements in queue {
+                        send_reporting_stall(&sender, elements, &limit, &id).await?;
+                    }
+                    Ok::<(), DataError>(())
+                });
+            }
+            while let Some(joined) = tasks.join_next().await {
+                match joined {
+                    Ok(res) => res?,
+                    Err(_) => return Err(DataError::ChannelClosed),
+                }
+            }
+            Ok(())
+        }
+    }
 }
