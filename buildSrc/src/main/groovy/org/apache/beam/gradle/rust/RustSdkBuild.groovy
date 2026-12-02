@@ -17,6 +17,8 @@
  */
 package org.apache.beam.gradle.rust
 
+import groovy.json.JsonSlurper
+import groovy.transform.CompileDynamic
 import groovy.transform.CompileStatic
 import groovy.transform.PackageScope
 import java.util.regex.Pattern
@@ -82,6 +84,7 @@ class RustSdkBuild {
 
   /** Extra environment variables merged into {@code testWorkspace} and {@code testDoctests}. */
   final Map<String, String> testExtraEnv = new LinkedHashMap<>()
+  private Map<String, String> cachedPrimaryBins
 
   @PackageScope
   RustSdkBuild(Project project, RustSdkExtension extension) {
@@ -154,6 +157,52 @@ class RustSdkBuild {
         task.usesService(cargoLock)
       }
     }
+  }
+
+  /** Returns the first binary target name of {@code pkg} from {@code cargo metadata --no-deps}, or {@code pkg}. */
+  String primaryBinTarget(String pkg) {
+    if (cachedPrimaryBins == null) {
+      cachedPrimaryBins = loadPrimaryBins()
+    }
+    return cachedPrimaryBins[pkg] ?: pkg
+  }
+
+  private Map<String, String> loadPrimaryBins() {
+    ProcessBuilder pb = new ProcessBuilder(['cargo', 'metadata', '--format-version', '1', '--no-deps'])
+    pb.directory(rustDir)
+    pb.environment().putAll(versions.cargoEnv())
+    Process proc = pb.start()
+    StringBuilder err = new StringBuilder()
+    Thread errThread = Thread.start {
+      proc.errorStream.eachLine('UTF-8') { String line -> err.append(line).append('\n') }
+    }
+    String raw
+    int exit
+    try {
+      raw = proc.inputStream.getText('UTF-8')
+      exit = proc.waitFor()
+    } finally {
+      if (proc.alive) {
+        proc.destroyForcibly()
+      }
+      errThread.join()
+    }
+    if (exit != 0) {
+      throw new GradleException("cargo metadata --no-deps failed with exit code ${exit}:\n${err}")
+    }
+    return extractPrimaryBins(new JsonSlurper().parseText(raw))
+  }
+
+  @CompileDynamic
+  private static Map<String, String> extractPrimaryBins(Object metadata) {
+    Map<String, String> result = new LinkedHashMap<>()
+    metadata.packages.each { def pkg ->
+      def bin = pkg.targets.find { def t -> t.kind instanceof List && 'bin' in t.kind }
+      if (bin != null) {
+        result[pkg.name.toString()] = bin.name.toString()
+      }
+    }
+    return result
   }
 
   /** Returns configured benchmark crate names in sorted order. */
