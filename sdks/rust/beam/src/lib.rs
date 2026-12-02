@@ -81,6 +81,10 @@ pub mod io {
     #[cfg(feature = "io-file")]
     pub use beam_io_file as file;
 
+    /// Managed I/O: `beam::io::managed::ManagedRead::new(managed::ICEBERG)`.
+    #[cfg(feature = "managed")]
+    pub use beam_io_managed as managed;
+
 }
 
 pub mod runners {
