@@ -20,8 +20,8 @@
 //! Golden, edge-case and malformed-input tests for primitive and composite coders.
 //!
 //! Covers standard URNs, `standard_coders.yaml` golden bytes, framing contexts, `skip_nested`,
-//! `CoderRegistry` registration, malformed wire inputs, KV, tuples, length prefix, nullable and
-//! iterables.
+//! `CoderRegistry` registration, malformed wire inputs, KV, tuples, length prefix, nullable,
+//! iterables and logical types.
 
 use std::cell::RefCell;
 use std::io::ErrorKind;
@@ -30,9 +30,10 @@ use beam_core::Instant;
 use beam_core::coders::{
     BoolCoder, BytesCoder, Coder, CoderError, CoderRegistry, Context, DecodeContext, DefaultCoder,
     DoubleCoder, FloatCoder, IntervalWindow, IntervalWindowCoder, IterableCoder, LengthPrefixCoder,
-    ParamWindowedValueCoder, StringUtf8Coder, UnitCoder, VarIntCoder, WindowedValue,
+    ParamWindowedValueCoder, RowCoder, StringUtf8Coder, UnitCoder, VarIntCoder, WindowedValue,
     WindowedValueCoder,
 };
+use beam_core::schema::Row;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RegisteredCoder {
@@ -118,15 +119,61 @@ fn length_prefixed_default_coder_matches_the_cross_sdk_bytes_for_strings() {
     );
 }
 
+/// A `ParDo` decodes its input with `decode_in_context`. The value in a length prefix has
+/// the whole-stream bytes that `LengthPrefixCoder` writes.
+#[test]
+fn length_prefixed_decodes_with_context_the_bytes_of_its_coder() {
+    use std::sync::Arc;
+
+    use beam_core::coders::LengthPrefixed;
+    use beam_core::schema::{FieldType, FieldValue, Schema};
+
+    fn assert_decodes<T: DefaultCoder + PartialEq + std::fmt::Debug>(
+        value: &T,
+        schema: Option<&Arc<Schema>>,
+    ) {
+        let mut bytes = Vec::new();
+        T::coder()
+            .encode(value, &mut bytes, Context::WholeStream)
+            .unwrap();
+        let mut cx = DecodeContext::new();
+        if let Some(s) = schema {
+            cx = cx.with_schema(s);
+        }
+        let decoded = T::decode_in_context(&mut bytes.as_slice(), Context::Nested, &cx).unwrap();
+        assert_eq!(&decoded, value);
+    }
+
+    assert_decodes(&LengthPrefixed("apache beam".to_string()), None);
+    assert_decodes(&LengthPrefixed(vec![3u8, 0, 7]), None);
+    assert_decodes(&LengthPrefixed(()), None);
+    assert_decodes(
+        &("key".to_string(), LengthPrefixed("value".to_string())),
+        None,
+    );
+
+    let schema = Arc::new(Schema::builder().field("n", FieldType::int64()).build());
+    let row = Row::new(Arc::clone(&schema), vec![Some(FieldValue::Int64(7))]).unwrap();
+    assert_decodes(&LengthPrefixed(row.clone()), Some(&schema));
+    assert_decodes(&("key".to_string(), LengthPrefixed(row)), Some(&schema));
+}
+
 /// URNs are spelled out, not taken from SDK constants, so a typo in a constant is caught.
 #[test]
 fn every_coder_reports_its_standard_urn() {
     use beam_core::coders::{
         GlobalWindow, GlobalWindowCoder, KvCoder, LengthPrefixed, LengthPrefixedCoder,
-        NullableCoder, TupleCoder,
+        NullableCoder, RowStructCoder, TupleCoder,
     };
+    use beam_core::schema::BeamRow;
 
-    let cases: [(&str, &str); 20] = [
+    #[derive(BeamRow)]
+    #[beam(crate = "beam_core")]
+    struct Probe {
+        id: i64,
+    }
+
+    let cases: [(&str, &str); 22] = [
         (
             Coder::<String>::urn(&StringUtf8Coder),
             "beam:coder:string_utf8:v1",
@@ -167,6 +214,11 @@ fn every_coder_reports_its_standard_urn() {
         (
             Coder::<Vec<i64>>::urn(&IterableCoder::new(VarIntCoder)),
             "beam:coder:iterable:v1",
+        ),
+        (Coder::<Row>::urn(&RowCoder::default()), "beam:coder:row:v1"),
+        (
+            Coder::<Probe>::urn(&RowStructCoder::<Probe>::new()),
+            "beam:coder:row:v1",
         ),
         (
             Coder::<IntervalWindow>::urn(&IntervalWindowCoder),
@@ -1723,4 +1775,61 @@ fn iterable_coder_matches_standard_golden_bytes_in_both_contexts() {
         &[b"ab\0c".to_vec(), b"de\0f".to_vec()],
         b"\x00\x00\x00\x02\x04ab\x00c\x04de\x00f",
     );
+}
+
+#[test]
+fn test_logical_types_error_paths() {
+    use beam_core::schema::{BeamField, FieldValue, SchemaError};
+    use chrono::{DateTime, NaiveDate, Utc};
+    use rust_decimal::Decimal;
+
+    // DateTime<Utc> error cases.
+    assert!(matches!(
+        DateTime::<Utc>::from_field_value(None),
+        Err(SchemaError::UnexpectedNull { .. })
+    ));
+    assert!(matches!(
+        DateTime::<Utc>::from_field_value(Some(&FieldValue::Int32(42))),
+        Err(SchemaError::ValueTypeMismatch { .. })
+    ));
+
+    // NaiveDate error cases.
+    assert!(matches!(
+        NaiveDate::from_field_value(None),
+        Err(SchemaError::UnexpectedNull { .. })
+    ));
+    assert!(matches!(
+        NaiveDate::from_field_value(Some(&FieldValue::String("not-a-date".to_string()))),
+        Err(SchemaError::ValueTypeMismatch { .. })
+    ));
+    // Out of range days.
+    assert!(matches!(
+        NaiveDate::from_field_value(Some(&FieldValue::Int64(i64::MAX))),
+        Err(SchemaError::ValueOutOfRange { .. })
+    ));
+
+    // Decimal round-trip and errors.
+    let pos_dec = Decimal::new(12345, 2); // 123.45
+    let neg_dec = Decimal::new(-9876, 3); // -9.876
+    let zero_dec = Decimal::ZERO;
+
+    for dec in [pos_dec, neg_dec, zero_dec] {
+        let fv = dec.to_field_value().unwrap();
+        let roundtrip = Decimal::from_field_value(fv.as_ref()).unwrap();
+        assert_eq!(dec, roundtrip);
+    }
+
+    assert!(matches!(
+        Decimal::from_field_value(None),
+        Err(SchemaError::UnexpectedNull { .. })
+    ));
+    assert!(matches!(
+        Decimal::from_field_value(Some(&FieldValue::Boolean(true))),
+        Err(SchemaError::ValueTypeMismatch { .. })
+    ));
+    // Corrupt bytes (empty payload).
+    assert!(matches!(
+        Decimal::from_field_value(Some(&FieldValue::Bytes(Vec::new()))),
+        Err(SchemaError::LogicalTypeEncoding(_))
+    ));
 }
