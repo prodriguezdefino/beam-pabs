@@ -22,6 +22,7 @@ members = [
     "beam/model",
     "beam/derive",
     "beam/core",
+    "beam/test-utils",
 ]
 
 [workspace.package]
@@ -83,6 +84,7 @@ tonic = { version = "0.14", features = ["tls-native-roots"] }
 tonic-prost = "0.14"
 tonic-prost-build = "0.14"
 tokio = { version = "1.40", features = ["full", "test-util"] }
+tokio-stream = "0.1"
 async-trait = "0.1"
 bytes = "1.7"
 tracing = "0.1"
@@ -104,6 +106,7 @@ proptest = "1"
 beam = { package = "apache-beam", path = "beam", version = "2.79.0-SNAPSHOT" }
 beam_core = { package = "apache-beam-core", path = "beam/core", version = "2.79.0-SNAPSHOT" }
 beam_model = { package = "apache-beam-model", path = "beam/model", version = "2.79.0-SNAPSHOT" }
+beam_test_utils = { package = "apache-beam-test-utils", path = "beam/test-utils", version = "2.79.0-SNAPSHOT" }
 beam_derive = { package = "apache-beam-derive", path = "beam/derive", version = "2.79.0-SNAPSHOT" }
 
 [profile.dev]
