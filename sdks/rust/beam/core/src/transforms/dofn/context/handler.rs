@@ -26,9 +26,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::{BundleFinalizerCollector, ProcessContext, ResidualApplication, ResidualCollector};
-use crate::coders::{ElementMetadata, PaneInfo, WindowedHeader};
+use crate::coders::{ElementMetadata, PaneInfo, StateStreamReader, WindowedHeader};
 use crate::metrics::context::MetricsContainer;
+use crate::schema::Schema;
 use crate::transforms::ElementSink;
+use crate::transforms::dofn::sdf::dynamic_split::{
+    DynamicSplitGuard, DynamicSplitHandler, DynamicSplitRegistrar,
+};
 use crate::transforms::dofn::side_input::SideInputReader;
 use crate::transforms::dofn::state::UserStateBackend;
 use crate::transforms::dofn::timer::TimerCollector;
@@ -43,14 +47,15 @@ pub struct HandlerContext<'a> {
     pub(crate) residual_collector: Option<&'a Arc<ResidualCollector>>,
     pub(crate) metrics_container: Option<&'a Arc<MetricsContainer>>,
     pub(crate) bundle_finalizer: Option<&'a Arc<BundleFinalizerCollector>>,
-    pub(crate) state_stream_reader: Option<&'a Arc<dyn crate::coders::StateStreamReader>>,
+    pub(crate) dynamic_split_registrar: Option<&'a Arc<DynamicSplitRegistrar>>,
+    pub(crate) state_stream_reader: Option<&'a Arc<dyn StateStreamReader>>,
     /// Borrowed from the operator graph on the hot path; owned only when a caller gives a `String`.
     pub(crate) transform_id: Cow<'a, str>,
     /// Timestamp, windows, pane and element metadata for the element being processed.
     pub(crate) header: &'a WindowedHeader,
     /// Borrowed from the current element when possible, so keyed input does not copy the key.
     pub(crate) key_bytes: Option<Cow<'a, [u8]>>,
-    pub(crate) input_schema: Option<&'a Arc<crate::schema::Schema>>,
+    pub(crate) input_schema: Option<&'a Arc<Schema>>,
     pub(crate) allowed_lateness: Duration,
 }
 
@@ -65,6 +70,7 @@ impl<'a> HandlerContext<'a> {
             residual_collector: None,
             metrics_container: None,
             bundle_finalizer: None,
+            dynamic_split_registrar: None,
             state_stream_reader: None,
             transform_id: Cow::Borrowed(""),
             header: WindowedHeader::EMPTY,
@@ -111,7 +117,7 @@ impl<'a> HandlerContext<'a> {
     /// Attaches a state stream reader for runner-backed continuation streams.
     pub fn with_state_stream_reader(
         mut self,
-        state_stream_reader: Option<&'a Arc<dyn crate::coders::StateStreamReader>>,
+        state_stream_reader: Option<&'a Arc<dyn StateStreamReader>>,
     ) -> Self {
         self.state_stream_reader = state_stream_reader;
         self
@@ -129,6 +135,10 @@ impl<'a> HandlerContext<'a> {
         }
     }
 
+    pub(crate) fn residual_count(&self) -> usize {
+        self.residual_collector.map_or(0, |c| c.len())
+    }
+
     pub fn transform_id(&self) -> &str {
         &self.transform_id
     }
@@ -140,10 +150,7 @@ impl<'a> HandlerContext<'a> {
     }
 
     /// Sets the Row schema of the current element.
-    pub fn with_input_schema(
-        mut self,
-        input_schema: Option<&'a Arc<crate::schema::Schema>>,
-    ) -> Self {
+    pub fn with_input_schema(mut self, input_schema: Option<&'a Arc<Schema>>) -> Self {
         self.input_schema = input_schema;
         self
     }
@@ -200,6 +207,29 @@ impl<'a> HandlerContext<'a> {
     ) -> Self {
         self.bundle_finalizer = bundle_finalizer;
         self
+    }
+
+    /// Attaches the registrar for dynamic split callbacks of an active SDF.
+    pub fn with_dynamic_split_registrar(
+        mut self,
+        dynamic_split_registrar: Option<&'a Arc<DynamicSplitRegistrar>>,
+    ) -> Self {
+        self.dynamic_split_registrar = dynamic_split_registrar;
+        self
+    }
+
+    /// Registers the dynamic split handler of the active SDF element.
+    pub fn register_dynamic_split(
+        &self,
+        handler: Arc<dyn DynamicSplitHandler>,
+    ) -> Option<DynamicSplitGuard> {
+        self.dynamic_split_registrar
+            .as_ref()
+            .map(|r| r.register(handler))
+    }
+
+    pub(crate) fn dynamic_split_registrar(&self) -> Option<&'a Arc<DynamicSplitRegistrar>> {
+        self.dynamic_split_registrar
     }
 
     pub fn header(&self) -> &'a WindowedHeader {
