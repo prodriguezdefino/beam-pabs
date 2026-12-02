@@ -128,6 +128,7 @@ quote = "1.0"
 syn = { version = "3", features = ["full"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
+mimalloc = { version = "0.1", default-features = false }
 proptest = "1"
 
 # Internal workspace crates
@@ -154,3 +155,17 @@ debug = "line-tables-only"
 debug = false
 
 # The test profile inherits from dev, so it picks up both settings above.
+
+# Profile for worker binaries shipped to a runner (`./gradlew :sdks:rust:buildWorker`).
+#
+# A worker spends its life in a handful of hot loops that cross many crates
+# (harness -> coder -> user DoFn -> IO), so whole-program optimization pays off
+# far more than the extra link time costs. Kept separate from `release` so that
+# everyday `cargo build --release` stays quick.
+[profile.worker]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+# file:line in panic backtraces and profiles from the fleet, without full DWARF. The worker
+# build moves it to `<bin>.debug` next to the binary and ships only the binary.
+debug = "line-tables-only"
