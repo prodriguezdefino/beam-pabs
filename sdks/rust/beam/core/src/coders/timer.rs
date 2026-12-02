@@ -95,6 +95,20 @@ pub struct TimerCoder;
 impl TimerCoder {
     /// `user_key` and each window must already be encoded in the nested context.
     pub fn encode(record: &TimerRecord, writer: &mut impl Write) -> Result<(), Error> {
+        Self::encode_with_action(record, record.action, writer)
+    }
+
+    /// Encodes `record` with [`TimerAction::Clear`]. `user_key` and each window must already be
+    /// encoded in the nested context.
+    pub fn encode_clear(record: &TimerRecord, writer: &mut impl Write) -> Result<(), Error> {
+        Self::encode_with_action(record, TimerAction::Clear, writer)
+    }
+
+    fn encode_with_action(
+        record: &TimerRecord,
+        action: TimerAction,
+        writer: &mut impl Write,
+    ) -> Result<(), Error> {
         writer.write_all(&record.user_key)?;
 
         let tag_bytes = record.dynamic_tag.as_bytes();
@@ -109,7 +123,7 @@ impl TimerCoder {
             .iter()
             .try_for_each(|win| writer.write_all(win))?;
 
-        match record.action {
+        match action {
             TimerAction::Clear => writer.write_all(&[0x01]),
             TimerAction::Set {
                 fire_timestamp,
