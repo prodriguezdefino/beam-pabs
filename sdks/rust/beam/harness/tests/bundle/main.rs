@@ -20,7 +20,17 @@
 #[path = "../common/bundle.rs"]
 mod common;
 
+mod blocking_bundles_test;
+mod bundle_execution_test;
 mod bundle_finalization_test;
+mod capability_handlers_test;
+mod data_sampling_test;
+mod elements_embedding_test;
+mod execution_time_test;
 mod handler_lookup_test;
+mod harness_monitoring_test;
+mod inbound_wait_test;
 mod processor_cache_test;
+mod short_ids_and_truncate_test;
 mod to_string_test;
+mod user_metrics_test;

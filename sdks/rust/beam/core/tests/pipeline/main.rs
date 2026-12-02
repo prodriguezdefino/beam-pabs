@@ -21,3 +21,4 @@
 
 mod element_metadata_propagation_test;
 mod pipeline_validation_test;
+mod job_state_test;
