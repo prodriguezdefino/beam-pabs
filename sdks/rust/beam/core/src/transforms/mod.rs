@@ -46,6 +46,7 @@ pub(crate) mod handler;
 mod impulse;
 mod inspect;
 mod map;
+mod map_async;
 mod partition;
 mod periodic_impulse;
 pub(crate) mod reshuffle;
@@ -86,6 +87,7 @@ pub(crate) use handler::{BundleHandler, ElementSink, HandlerInstance, TransformF
 pub use impulse::Impulse;
 pub use inspect::Inspect;
 pub use map::Map;
+pub use map_async::MapAsync;
 pub use partition::Partition;
 pub use periodic_impulse::PeriodicImpulse;
 pub use reshuffle::Reshuffle;
