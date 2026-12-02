@@ -25,7 +25,7 @@ use std::marker::PhantomData;
 use beam::coders::{BeamIterable, DefaultCoder};
 use beam::transforms::{
     BroadcastInnerJoin, BroadcastLeftJoin, CoGbkResult, CoGroupByKey, FullOuterJoin, GroupByKey,
-    InnerJoin, KeyedPCollectionTuple, LeftJoin, PTransform, RightJoin, TupleTag,
+    InnerJoin, KeyedPCollectionTuple, LeftJoin, PTransform, RedistributeByKey, RightJoin, TupleTag,
 };
 use beam::values::PCollection;
 
@@ -43,6 +43,11 @@ pub trait PCollectionKeyedExt<K: DefaultCoder, V: DefaultCoder> {
     fn group_by_key(&self, name: impl Into<String>) -> PCollection<(K, BeamIterable<V>)>
     where
         K: Eq + Hash;
+
+    /// Hints to the runner to spread the elements across workers by key.
+    fn redistribute_by_key(&self, name: impl Into<String>) -> PCollection<(K, V)>
+    where
+        K: Clone;
 
     /// Groups this collection with another keyed collection sharing the same key.
     fn co_group_by_key<V2>(
@@ -128,6 +133,13 @@ impl<K: DefaultCoder, V: DefaultCoder> PCollectionKeyedExt<K, V> for PCollection
         K: Eq + Hash,
     {
         self.apply(name, GroupByKey::new())
+    }
+
+    fn redistribute_by_key(&self, name: impl Into<String>) -> PCollection<(K, V)>
+    where
+        K: Clone,
+    {
+        self.apply(name, RedistributeByKey::new())
     }
 
     fn co_group_by_key<V2>(
