@@ -956,22 +956,29 @@ fn test_beam_iterable_methods_and_edge_cases() {
     assert_eq!(iter, BeamIterable::from_vec(vec![1, 2, 3]));
     assert_eq!(format!("{iter:?}"), "BeamIterable { elements: [1, 2, 3] }");
 
-    let mut it = BeamIterable::from_vec(vec![1, 2, 3]).into_iter();
+    // try_into_iter and into_iter
+    let mut try_it = BeamIterable::from_vec(vec![1, 2, 3]).try_into_iter();
+    assert_eq!(
+        format!("{try_it:?}"),
+        "BeamIterableTryIntoIter { remaining_prefix: [1, 2, 3], has_state_suffix: false }"
+    );
+    assert_eq!(try_it.size_hint(), (3, Some(3)));
+    assert_eq!(try_it.next().unwrap().unwrap(), 1);
+    assert_eq!(try_it.size_hint(), (2, Some(2)));
+    assert_eq!(try_it.next().unwrap().unwrap(), 2);
+    assert_eq!(try_it.next().unwrap().unwrap(), 3);
+    assert_eq!(try_it.size_hint(), (0, Some(0)));
+    assert!(try_it.next().is_none());
+
+    let it = BeamIterable::from_vec(vec![1, 2, 3]).into_iter();
     assert_eq!(
         format!("{it:?}"),
         "BeamIterableIntoIter { remaining_prefix: [1, 2, 3], has_state_suffix: false }"
     );
-    assert_eq!(it.size_hint(), (3, Some(3)));
-    assert_eq!(it.next().unwrap().unwrap(), 1);
-    assert_eq!(it.size_hint(), (2, Some(2)));
-    assert_eq!(it.next().unwrap().unwrap(), 2);
-    assert_eq!(it.next().unwrap().unwrap(), 3);
-    assert_eq!(it.size_hint(), (0, Some(0)));
-    assert!(it.next().is_none());
 
     let collected: Vec<i32> = BeamIterable::from_vec(vec![1, 2, 3])
         .into_iter()
-        .collect::<Result<_, _>>()
+        .collect::<beam_core::Result<_>>()
         .unwrap();
     assert_eq!(collected, vec![1, 2, 3]);
     assert_eq!(iter.into_vec().unwrap(), vec![1, 2, 3]);
