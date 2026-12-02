@@ -19,16 +19,32 @@
 
 //! Unit tests for `LoggingClient` micro-batching, buffering, flushing, and shutdown drain.
 
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
 
+use beam::options::HarnessOptions;
 use beam_harness::logging::{
-    BeamFnLoggingHandle, LOG_QUEUE_BATCHES, LOG_QUEUE_ENTRIES, LoggingClient,
+    BeamFnLoggingHandle, LOG_QUEUE_BATCHES, LOG_QUEUE_ENTRIES, LoggingClient, global_handle,
 };
+use beam_harness::worker::Worker;
 use beam_model::fn_execution::{LogEntry, log_entry};
+use beam_test_utils::mock_fn_api::{ControlBehavior, LoggingBehavior, MockFnApiRunner, bind_local};
 
 use crate::common::within;
+
+fn log_info(
+    client: &LoggingClient,
+    message: impl Into<String>,
+) -> Result<(), beam_harness::logging::LoggingError> {
+    client.log_entry(LogEntry {
+        severity: log_entry::severity::Enum::Info as i32,
+        message: message.into(),
+        ..Default::default()
+    })
+}
 
 #[tokio::test]
 async fn test_logging_client_micro_batching() {
@@ -36,7 +52,7 @@ async fn test_logging_client_micro_batching() {
     let client = LoggingClient::new(tx);
 
     (0..150).for_each(|i| {
-        let _ = client.info(format!("Batch message {i}"));
+        let _ = log_info(&client, format!("Batch message {i}"));
     });
 
     // All 150 messages arrive, split across batches. A full batch holds 100 entries.
@@ -146,7 +162,7 @@ async fn a_full_log_queue_drops_entries_and_reports_how_many() {
 
     // The batching task cannot run until this task yields, so the queue fills up.
     (0..LOG_QUEUE_ENTRIES + 5).for_each(|i| {
-        client.info(format!("entry {i}")).expect("never blocks");
+        log_info(&client, format!("entry {i}")).expect("never blocks");
     });
     client.flush().await;
 
@@ -176,37 +192,6 @@ async fn a_full_log_queue_drops_entries_and_reports_how_many() {
     );
 }
 
-#[tokio::test]
-async fn warn_and_error_helpers_emit_entries_with_their_severity() {
-    let (tx, mut rx) = mpsc::channel(LOG_QUEUE_BATCHES);
-    let client = LoggingClient::new(tx);
-
-    client.warn("a warning").unwrap();
-    client.error("an error").unwrap();
-    client.flush().await;
-
-    let mut entries = Vec::new();
-    while entries.len() < 2 {
-        let batch = within("the warn and error entries", rx.recv())
-            .await
-            .unwrap();
-        entries.extend(batch.log_entries);
-    }
-
-    let got: Vec<(i32, &str)> = entries
-        .iter()
-        .map(|e| (e.severity, e.message.as_str()))
-        .collect();
-    assert_eq!(
-        got,
-        vec![
-            (log_entry::severity::Enum::Warn as i32, "a warning"),
-            (log_entry::severity::Enum::Error as i32, "an error"),
-        ]
-    );
-    assert!(entries.iter().all(|e| e.timestamp.is_some()));
-}
-
 /// The stream holds one batch and has no reader, so a later full batch blocks the task
 /// mid-send; it stays stalled past the batching tick while the flush is pending.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
@@ -217,12 +202,12 @@ async fn a_flush_requested_while_the_batching_task_is_busy_waits_for_its_entries
     let mut expected: Vec<String> = (0..200).map(|i| format!("entry {i}")).collect();
     expected
         .iter()
-        .for_each(|m| client.info(m.clone()).unwrap());
+        .for_each(|m| log_info(&client, m.clone()).unwrap());
     // The paused clock advances only once all tasks are idle, so after this sleep the batching
     // task has filled the stream and is blocked sending another of the 200 entries' batches.
     tokio::time::sleep(Duration::from_millis(1)).await;
 
-    client.info("last").unwrap();
+    log_info(&client, "last").unwrap();
     expected.push("last".to_string());
     let mut flush = tokio::spawn({
         let client = client.clone();
@@ -263,4 +248,118 @@ async fn a_flush_requested_while_the_batching_task_is_busy_waits_for_its_entries
         received, expected,
         "once flush returns, every entry logged before it has been sent, in order"
     );
+}
+
+/// Serializes tests that install a process-wide worker client on `global_handle()`.
+static GLOBAL_LOGGING_TEST_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
+
+#[tokio::test]
+async fn shutdown_waits_for_queued_log_batches_to_arrive_on_a_slow_stream() {
+    let _guard = GLOBAL_LOGGING_TEST_LOCK.lock().await;
+    let (listener, addr) = bind_local().await;
+    let close_control = Arc::new(Notify::new());
+    let runner = MockFnApiRunner::default()
+        .with_control(ControlBehavior::WaitForClose(Arc::clone(&close_control)))
+        // Delay each batch so shutdown must wait for the wire drain to finish.
+        .with_logging(LoggingBehavior::Delayed(Duration::from_millis(60)));
+    let rec = runner.rec.clone();
+    let server = runner.serve_control_and_logging(listener);
+
+    let worker = Worker::new(HarnessOptions {
+        id: Some("worker-slow-log".to_string()),
+        control_endpoint: Some(addr.clone()),
+        logging_endpoint: Some(addr),
+        ..Default::default()
+    });
+    let worker_task = tokio::spawn(async move { worker.run().await });
+
+    within(
+        "logging stream to connect",
+        rec.logging_connected.notified(),
+    )
+    .await;
+    within(
+        "control stream to connect",
+        rec.control_connected.notified(),
+    )
+    .await;
+
+    const QUEUED: usize = 250;
+    for i in 0..QUEUED {
+        global_handle().send(LogEntry {
+            severity: log_entry::severity::Enum::Info as i32,
+            message: format!("queued-{i}"),
+            ..Default::default()
+        });
+    }
+    close_control.notify_one();
+
+    let result = within("worker shutdown to drain slow logging stream", worker_task)
+        .await
+        .expect("worker task");
+    assert!(result.is_ok(), "{result:?}");
+
+    assert!(
+        rec.saw_logging_eof.load(Ordering::SeqCst),
+        "shutdown must close the logging stream and wait for the slow server to finish reading"
+    );
+    let messages = rec.log_messages.lock().expect("received lock").clone();
+    for i in 0..QUEUED {
+        let expected = format!("queued-{i}");
+        assert!(
+            messages.contains(&expected),
+            "missing '{expected}' after shutdown; received {} entries",
+            messages.len()
+        );
+    }
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn shutdown_wakes_reconnect_backoff_when_logging_stream_closes_early() {
+    let _guard = GLOBAL_LOGGING_TEST_LOCK.lock().await;
+    let (listener, addr) = bind_local().await;
+    let close_control = Arc::new(Notify::new());
+    let runner = MockFnApiRunner::default()
+        .with_control(ControlBehavior::WaitForClose(Arc::clone(&close_control)))
+        .with_logging(LoggingBehavior::CloseImmediately);
+    let rec = runner.rec.clone();
+    let server = runner.serve_control_and_logging(listener);
+
+    let worker = Worker::new(HarnessOptions {
+        id: Some("worker-early-log-eof".to_string()),
+        control_endpoint: Some(addr.clone()),
+        logging_endpoint: Some(addr),
+        ..Default::default()
+    });
+    let worker_task = tokio::spawn(async move { worker.run().await });
+
+    within(
+        "logging stream to connect",
+        rec.logging_connected.notified(),
+    )
+    .await;
+    within(
+        "control stream to connect",
+        rec.control_connected.notified(),
+    )
+    .await;
+    // Allow the logging task to observe immediate EOF and enter the reconnect backoff sleep.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let shutdown_started = Instant::now();
+    close_control.notify_one();
+
+    let result = within("worker shutdown to wake reconnect backoff", worker_task)
+        .await
+        .expect("worker task");
+    assert!(result.is_ok(), "{result:?}");
+    let elapsed = shutdown_started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(400),
+        "shutdown slept in logging reconnect backoff ({elapsed:?})"
+    );
+
+    server.abort();
 }
