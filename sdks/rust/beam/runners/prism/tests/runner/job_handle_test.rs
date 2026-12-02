@@ -19,7 +19,6 @@
 
 //! Tests for the job handle that `PrismRunner::submit` returns.
 
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use beam::metrics::Metrics;
@@ -27,29 +26,13 @@ use beam::options::PipelineOptions;
 use beam::pipeline::{
     Pipeline, URN_ARTIFACT_TYPE_FILE, URN_ENV_EXTERNAL, URN_RUST_ARTIFACT_ROLE_WORKER_BINARY,
 };
-use beam::prelude::*;
 use beam::runners::{JobHandle, JobState, PipelineResult, PipelineRunner, RunnerError};
 use beam::transforms::PeriodicImpulse;
-use beam_model::job_management::artifact_staging_service_server::{
-    ArtifactStagingService, ArtifactStagingServiceServer,
-};
-use beam_model::job_management::job_service_server::{JobService, JobServiceServer};
-use beam_model::job_management::{
-    ArtifactRequestWrapper, ArtifactResponseWrapper, CancelJobRequest, CancelJobResponse,
-    DescribePipelineOptionsRequest, DescribePipelineOptionsResponse, DrainJobRequest,
-    DrainJobResponse, GetJobMetricsRequest, GetJobMetricsResponse, GetJobPipelineRequest,
-    GetJobPipelineResponse, GetJobStateRequest, GetJobsRequest, GetJobsResponse,
-    JobMessagesRequest, JobMessagesResponse, JobStateEvent, PrepareJobRequest, PrepareJobResponse,
-    RunJobRequest, RunJobResponse, job_state,
-};
+use beam_fluent::prelude::*;
 use beam_model::pipeline::{ArtifactFilePayload, ExternalPayload};
 use beam_runner_prism::{PrismRunner, PrismRunnerError};
+use beam_test_utils::mock_job_service::{FakeJobServer, FakeJobServiceConfig};
 use prost::Message;
-use tokio::net::TcpListener;
-use tokio::sync::mpsc;
-use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
-use tonic::transport::Server;
-use tonic::{Request, Response, Status, Streaming};
 
 /// Longest time a test waits for Prism to start a job or to report a value.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -65,13 +48,10 @@ fn ticking_pipeline() -> Pipeline {
     let p = Pipeline::new();
     let _ = p
         .apply("Ticks", PeriodicImpulse::new(Duration::from_millis(20)))
-        .apply(
-            "CountTicks",
-            Map::new(|tick: i64| {
-                Metrics::counter("handle", "ticks").inc();
-                tick
-            }),
-        );
+        .map("CountTicks", |tick: i64| {
+            Metrics::counter("handle", "ticks").inc();
+            tick
+        });
     p
 }
 
@@ -80,13 +60,10 @@ fn counting_pipeline() -> Pipeline {
     let p = Pipeline::new();
     let _ = p
         .apply("Create", Create::new((1i64..=5).collect::<Vec<_>>()))
-        .apply(
-            "CountElements",
-            Map::new(|x: i64| {
-                Metrics::counter("handle", "elements").inc();
-                x
-            }),
-        );
+        .map("CountElements", |x: i64| {
+            Metrics::counter("handle", "elements").inc();
+            x
+        });
     p
 }
 
@@ -177,135 +154,15 @@ async fn test_bounded_job_submit_and_wait_matches_run() {
 
 #[tokio::test]
 async fn test_external_environment_async_job_binds_trimmed_endpoint_and_worker_binary() {
-    struct FakeJobService {
-        prepared: Arc<Mutex<Option<PrepareJobRequest>>>,
-    }
-
-    #[tonic::async_trait]
-    impl JobService for FakeJobService {
-        type GetStateStreamStream = ReceiverStream<Result<JobStateEvent, Status>>;
-        type GetMessageStreamStream = ReceiverStream<Result<JobMessagesResponse, Status>>;
-
-        async fn prepare(
-            &self,
-            request: Request<PrepareJobRequest>,
-        ) -> Result<Response<PrepareJobResponse>, Status> {
-            *self.prepared.lock().unwrap() = Some(request.into_inner());
-            Ok(Response::new(PrepareJobResponse {
-                preparation_id: "prep-1".to_string(),
-                ..Default::default()
-            }))
-        }
-
-        async fn run(
-            &self,
-            _request: Request<RunJobRequest>,
-        ) -> Result<Response<RunJobResponse>, Status> {
-            Ok(Response::new(RunJobResponse {
-                job_id: "job-ext-1".to_string(),
-            }))
-        }
-
-        async fn get_jobs(
-            &self,
-            _request: Request<GetJobsRequest>,
-        ) -> Result<Response<GetJobsResponse>, Status> {
-            Err(Status::unimplemented("get_jobs"))
-        }
-
-        async fn get_state(
-            &self,
-            _request: Request<GetJobStateRequest>,
-        ) -> Result<Response<JobStateEvent>, Status> {
-            Ok(Response::new(JobStateEvent {
-                state: job_state::Enum::Running as i32,
-                ..Default::default()
-            }))
-        }
-
-        async fn get_pipeline(
-            &self,
-            _request: Request<GetJobPipelineRequest>,
-        ) -> Result<Response<GetJobPipelineResponse>, Status> {
-            Err(Status::unimplemented("get_pipeline"))
-        }
-
-        async fn cancel(
-            &self,
-            _request: Request<CancelJobRequest>,
-        ) -> Result<Response<CancelJobResponse>, Status> {
-            Err(Status::unimplemented("cancel"))
-        }
-
-        async fn drain(
-            &self,
-            _request: Request<DrainJobRequest>,
-        ) -> Result<Response<DrainJobResponse>, Status> {
-            Err(Status::unimplemented("drain"))
-        }
-
-        async fn get_state_stream(
-            &self,
-            _request: Request<GetJobStateRequest>,
-        ) -> Result<Response<Self::GetStateStreamStream>, Status> {
-            Err(Status::unimplemented("get_state_stream"))
-        }
-
-        async fn get_message_stream(
-            &self,
-            _request: Request<JobMessagesRequest>,
-        ) -> Result<Response<Self::GetMessageStreamStream>, Status> {
-            Err(Status::unimplemented("get_message_stream"))
-        }
-
-        async fn get_job_metrics(
-            &self,
-            _request: Request<GetJobMetricsRequest>,
-        ) -> Result<Response<GetJobMetricsResponse>, Status> {
-            Err(Status::unimplemented("get_job_metrics"))
-        }
-
-        async fn describe_pipeline_options(
-            &self,
-            _request: Request<DescribePipelineOptionsRequest>,
-        ) -> Result<Response<DescribePipelineOptionsResponse>, Status> {
-            Err(Status::unimplemented("describe_pipeline_options"))
-        }
-    }
-
-    struct FakeStagingService;
-
-    #[tonic::async_trait]
-    impl ArtifactStagingService for FakeStagingService {
-        type ReverseArtifactRetrievalServiceStream =
-            ReceiverStream<Result<ArtifactRequestWrapper, Status>>;
-
-        async fn reverse_artifact_retrieval_service(
-            &self,
-            request: Request<Streaming<ArtifactResponseWrapper>>,
-        ) -> Result<Response<Self::ReverseArtifactRetrievalServiceStream>, Status> {
-            let mut inbound = request.into_inner();
-            let (_tx, rx) = mpsc::channel(1);
-            tokio::spawn(async move {
-                let _ = inbound.message().await;
-            });
-            Ok(Response::new(ReceiverStream::new(rx)))
-        }
-    }
-
-    let prepared = Arc::new(Mutex::new(None));
-    let prepared_srv = Arc::clone(&prepared);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let server = tokio::spawn(async move {
-        let _ = Server::builder()
-            .add_service(JobServiceServer::new(FakeJobService {
-                prepared: prepared_srv,
-            }))
-            .add_service(ArtifactStagingServiceServer::new(FakeStagingService))
-            .serve_with_incoming(TcpListenerStream::new(listener))
-            .await;
-    });
+    let server = FakeJobServer::start(FakeJobServiceConfig {
+        job_id: "job-ext-1".to_string(),
+        separate_staging_port: false,
+        stage_artifacts: false,
+        unimplemented_operations: true,
+        ..FakeJobServiceConfig::default()
+    })
+    .await;
+    let endpoint = server.endpoint.clone();
 
     let worker_binary =
         std::env::temp_dir().join(format!("beam_prism_external_worker_{}", std::process::id()));
@@ -329,7 +186,8 @@ async fn test_external_environment_async_job_binds_trimmed_endpoint_and_worker_b
     assert_eq!(result.job_id, "job-ext-1");
     assert_eq!(result.state, JobState::Running);
 
-    let req = prepared
+    let req = server
+        .prepared
         .lock()
         .unwrap()
         .take()
@@ -409,5 +267,5 @@ async fn test_external_environment_async_job_binds_trimmed_endpoint_and_worker_b
         "drain unimplemented must stay RunnerError::Unsupported, got: {drain_err:?}"
     );
 
-    server.abort();
+    drop(server);
 }

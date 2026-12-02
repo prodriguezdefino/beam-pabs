@@ -29,7 +29,8 @@ description = "Apache Beam Rust SDK umbrella crate"
 name = "beam"
 
 [features]
-default = ["derive"]
+default = ["fluent", "derive"]
+fluent = ["dep:beam_fluent"]
 derive = ["beam_core/derive"]
 # The worker harness is a consequence of choosing a portable runner, not an
 # independent choice, so runners enable it rather than the user.
@@ -42,6 +43,7 @@ testing = ["dep:beam_testing"]
 [dependencies]
 beam_core = { workspace = true }
 beam_model = { workspace = true }
+beam_fluent = { workspace = true, optional = true }
 beam_harness = { workspace = true, optional = true }
 beam_runner_portable = { workspace = true, optional = true }
 beam_runner_prism = { workspace = true, optional = true }
