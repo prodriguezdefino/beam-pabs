@@ -17,7 +17,7 @@
  * under the License.
  */
 
-//! Reading newline-delimited text files.
+//! Reading and writing newline-delimited text files.
 //!
 //! ```
 //! use beam_io_file::textio;
@@ -25,9 +25,10 @@
 //! use beam::transforms::Map;
 //!
 //! let pipeline = Pipeline::new();
-//! let _upper = pipeline
+//! pipeline
 //!     .apply("TextIO.Read", textio::Read::new("/data/*.txt"))
-//!     .apply("Upper", Map::new(|line: String| line.to_uppercase()));
+//!     .apply("Upper", Map::new(|line: String| line.to_uppercase()))
+//!     .apply("TextIO.Write", textio::Write::new("/tmp/out.txt"));
 //! ```
 //!
 //! Paths use the [`FileSystem`](super::filesystem::FileSystem) registered for their scheme.
@@ -35,8 +36,10 @@
 
 pub(crate) mod read;
 pub(crate) mod split;
+pub(crate) mod write;
 
 pub use read::{Read, ReadFiles, ReadFilesWithFilename, ReadWithFilename};
 pub use split::{
     DEFAULT_SPLIT_SIZE, TextLineReader, TextLineWithFilenameReader, read_file_lines_with_tracker,
 };
+pub use write::Write;
