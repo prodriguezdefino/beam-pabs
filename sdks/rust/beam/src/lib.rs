@@ -93,6 +93,15 @@ pub mod runners {
     pub use beam_runner_prism as prism;
 }
 
+/// Process-wide `mimalloc` allocator for binaries that enable the `mimalloc` feature.
+///
+/// This feature is opt-in. Enable `mimalloc` in pipeline binaries for multi-threaded
+/// allocation throughput. Leave it off in libraries so downstream binaries can choose
+/// their own global allocator.
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Force-links optional dependencies so their [`inventory`] registrations stay.
 ///
 /// Downstream crates often import only `beam::prelude::*` and omit direct references
