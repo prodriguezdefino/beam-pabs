@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use beam_core::Instant;
 use beam_core::coders::{
     Coder, CoderError, CoderRegistry, Context, DefaultCoder, IntervalWindowCoder, PaneInfo,
-    StringUtf8Coder, VarIntCoder, WindowedHeader,
+    ShardedKey, StringUtf8Coder, VarIntCoder, WindowedHeader,
 };
 use beam_core::internals::{
     ElementSink, HandlerContext, PipelineInternals, TransformFn, TypedElement,
@@ -109,6 +109,7 @@ fn canonical_bytes_flag_matches_wire_representation() {
     assert!(is_canonical::<(i32, String)>());
     assert!(is_canonical::<(String, bool, i64)>());
     assert!(is_canonical::<Option<String>>());
+    assert!(is_canonical::<ShardedKey<String>>());
     assert!(is_canonical::<(i32, (String, Vec<u8>))>());
 
     assert!(!is_canonical::<f64>());
@@ -119,6 +120,7 @@ fn canonical_bytes_flag_matches_wire_representation() {
     assert!(!is_canonical::<(String, Decimal)>());
     assert!(!is_canonical::<(i32, Vec<i64>)>());
     assert!(!is_canonical::<Option<Decimal>>());
+    assert!(!is_canonical::<ShardedKey<Decimal>>());
 }
 
 #[test]
@@ -142,6 +144,7 @@ fn skip_nested_round_trips_primitives_strings_and_tuples() {
     assert_skip_round_trip(&(1i32, "b".to_string(), false, 42i64));
     assert_skip_round_trip(&Option::<String>::None);
     assert_skip_round_trip(&Some("present".to_string()));
+    assert_skip_round_trip(&ShardedKey::new("k".to_string(), &b"shard"[..]));
 
     // `String::skip_nested` skips framing without checking UTF-8; `decode_element` rejects it.
     let invalid_utf8 = [0x02u8, 0xFF, 0xFE, 0xAB];

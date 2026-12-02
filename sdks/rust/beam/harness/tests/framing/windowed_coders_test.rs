@@ -26,8 +26,8 @@ use tokio::sync::mpsc;
 
 use beam::coders::{
     Coder, Context, PaneInfo, StringUtf8Coder, Timing, URN_GLOBAL_WINDOW, URN_INTERVAL_WINDOW,
-    URN_LENGTH_PREFIX, URN_PARAM_WINDOWED_VALUE, URN_WINDOWED_VALUE, VarIntCoder, WindowedHeader,
-    WindowedValue, WindowedValueCoder,
+    URN_KV, URN_LENGTH_PREFIX, URN_PARAM_WINDOWED_VALUE, URN_WINDOWED_VALUE, VarIntCoder,
+    WindowedHeader, WindowedValue, WindowedValueCoder, encode_timestamp,
 };
 use beam::internals::{ElementSink, TransformFn};
 use beam::windowing::GlobalWindow;
@@ -505,4 +505,159 @@ async fn a_later_element_in_a_chunk_keeps_its_own_window_and_pane() {
     );
     let delivered: Vec<WindowedHeader> = seen.into_iter().map(|o| o.header).collect();
     assert_eq!(delivered, headers);
+}
+
+#[tokio::test]
+async fn chunked_window_headers_decode_across_elements_and_split_chunks() {
+    for (name, window_urn, window_bytes) in [
+        ("global", URN_GLOBAL_WINDOW, Vec::new()),
+        (
+            "interval",
+            URN_INTERVAL_WINDOW,
+            interval_window(20_000, 10_000),
+        ),
+    ] {
+        let make_descriptor = |id: &str| {
+            DescriptorBuilder::new(id)
+                .with_coder("coder_win", window_urn, &[])
+                .with_coder(
+                    "coder_wv",
+                    URN_WINDOWED_VALUE,
+                    &["coder_string", "coder_win"],
+                )
+                .with_source_coder("coder_wv")
+                .stage(STAGE_ID, "pcoll_input", "pcoll_output")
+                .sink(SINK_ID, "pcoll_output")
+                .build()
+        };
+        let build_element = |ts: i64, text: &str| {
+            let mut header_bytes = Vec::new();
+            header_bytes.extend_from_slice(&encode_timestamp(ts));
+            header_bytes.extend_from_slice(&(-1i32).to_be_bytes());
+            VarIntCoder::encode_varint(1, &mut header_bytes).unwrap();
+            header_bytes.extend_from_slice(&window_bytes);
+            VarIntCoder::encode_varint(0, &mut header_bytes).unwrap();
+            let pane_start = header_bytes.len();
+            PaneInfo::NO_FIRING
+                .encode(false, &mut header_bytes)
+                .unwrap();
+
+            let mut element = header_bytes.clone();
+            StringUtf8Coder
+                .encode(&text.to_string(), &mut element, Context::Nested)
+                .unwrap();
+            (
+                WindowedHeader::from_wire(&header_bytes, pane_start),
+                element,
+            )
+        };
+
+        let (hdr1, elem1) = build_element(5_000, "first");
+        let (hdr2, elem2) = build_element(9_000, "second");
+
+        // Two consecutive elements in one chunk cover `start > 0` in `read_wire_header`.
+        let mut combined = elem1.clone();
+        combined.extend_from_slice(&elem2);
+        let observer = Observer::default();
+        let run = run_bundle(
+            HashMap::from([(STAGE_ID.to_string(), observer.handler())]),
+            make_descriptor(&format!("desc_chunked_multi_{name}")),
+            vec![combined],
+        )
+        .await;
+        run.bundle_response();
+        let headers: Vec<WindowedHeader> = observer.seen().into_iter().map(|o| o.header).collect();
+        assert_eq!(headers, vec![hdr1.clone(), hdr2], "{name} multi-element");
+
+        // Splitting inside the chunked window section (mid-i32 count and after chunk count)
+        // exercises `partial.rs` header resumption.
+        for split_pos in [10, 13] {
+            let (part1, part2) = elem1.split_at(split_pos);
+            let split_observer = Observer::default();
+            let split_run = run_bundle(
+                HashMap::from([(STAGE_ID.to_string(), split_observer.handler())]),
+                make_descriptor(&format!("desc_chunked_split_{name}_{split_pos}")),
+                vec![part1.to_vec(), part2.to_vec()],
+            )
+            .await;
+            split_run.bundle_response();
+            let split_headers: Vec<WindowedHeader> = split_observer
+                .seen()
+                .into_iter()
+                .map(|o| o.header)
+                .collect();
+            assert_eq!(
+                split_headers,
+                vec![hdr1.clone()],
+                "{name} split {split_pos}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn invalid_and_hostile_empty_window_counts_fail_the_bundle() {
+    let make_chunk = |count: i32| {
+        let mut chunk = Vec::new();
+        chunk.extend_from_slice(&encode_timestamp(1_000));
+        chunk.extend_from_slice(&count.to_be_bytes());
+        PaneInfo::NO_FIRING.encode(false, &mut chunk).unwrap();
+        StringUtf8Coder
+            .encode(&"payload".to_string(), &mut chunk, Context::Nested)
+            .unwrap();
+        chunk
+    };
+
+    for (label, count, expected_substring) in [
+        ("negative count", -2i32, "Invalid iterable count: -2"),
+        ("hostile i32::MAX", i32::MAX, "1024"),
+    ] {
+        let run = run_bundle(
+            identity_handlers(&[STAGE_ID]),
+            windowed_linear_descriptor(&format!("desc_bad_win_{count}")),
+            vec![make_chunk(count)],
+        )
+        .await;
+        assert!(
+            run.response.error.contains(expected_substring),
+            "{label}: expected {expected_substring:?} in {:?}",
+            run.response.error
+        );
+    }
+
+    // Composite empty window coders (KV<GlobalWindow, GlobalWindow>) accept valid counts and
+    // enforce the empty-element cap on hostile counts.
+    let composite_desc = |id: &str| {
+        DescriptorBuilder::new(id)
+            .with_coder("coder_gw", URN_GLOBAL_WINDOW, &[])
+            .with_coder("coder_empty_kv", URN_KV, &["coder_gw", "coder_gw"])
+            .with_coder(
+                "coder_wv",
+                URN_WINDOWED_VALUE,
+                &["coder_string", "coder_empty_kv"],
+            )
+            .with_source_coder("coder_wv")
+            .stage(STAGE_ID, "pcoll_input", "pcoll_output")
+            .sink(SINK_ID, "pcoll_output")
+            .build()
+    };
+    let ok_run = run_bundle(
+        identity_handlers(&[STAGE_ID]),
+        composite_desc("desc_ok_composite_empty_win"),
+        vec![make_chunk(1)],
+    )
+    .await;
+    ok_run.bundle_response();
+
+    let bad_run = run_bundle(
+        identity_handlers(&[STAGE_ID]),
+        composite_desc("desc_bad_composite_empty_win"),
+        vec![make_chunk(i32::MAX)],
+    )
+    .await;
+    assert!(
+        bad_run.response.error.contains("1024"),
+        "hostile composite empty window count: {:?}",
+        bad_run.response.error
+    );
 }
