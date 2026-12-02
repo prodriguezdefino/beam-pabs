@@ -19,8 +19,8 @@
 
 //! Google Cloud Platform file systems and I/O connectors.
 //!
-//! Each module is a feature: `gcs`, `options` and `secret-manager` (all on by default; the
-//! `beam` facade enables them with `gcp-gcs`).
+//! Each module is a feature: `gcs`, `pubsub`, `options` and `secret-manager` (all on by
+//! default; the `beam` facade enables them with `gcp-gcs` and `gcp-pubsub`).
 //!
 //! With `gcs`, linking this crate registers the `"gs"` scheme with the global file system registry
 //! through [`inventory`]. To register explicitly:
@@ -36,6 +36,8 @@ pub use beam_gcp_core::{auth, runtime};
 pub mod gcs;
 #[cfg(feature = "options")]
 pub mod options;
+#[cfg(feature = "pubsub")]
+pub mod pubsub;
 #[cfg(feature = "secret-manager")]
 pub mod secret_manager;
 
@@ -44,6 +46,10 @@ use std::sync::Arc;
 
 #[cfg(feature = "gcs")]
 use beam_io_file::{FileSystemRegistration, register_filesystem};
+
+/// Default expansion service for Google Cloud Platform transforms.
+pub const DEFAULT_EXPANSION_SERVICE: &str =
+    "autojava::sdks:java:io:google-cloud-platform:expansion-service:runExpansionService";
 
 #[cfg(feature = "gcs")]
 inventory::submit! {
