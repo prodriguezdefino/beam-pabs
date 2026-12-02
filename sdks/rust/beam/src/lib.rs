@@ -23,12 +23,12 @@
 //!
 //! # Getting Started
 //!
-//! One dependency is enough. Select the runner as a feature. The connectors, the
-//! Fn API worker harness and the schema derive macros come with it:
+//! One dependency is enough. The library name is `beam`, so you do not need to rename it.
+//! Select the runner and connectors as features, and enable `mimalloc` in pipeline binaries:
 //!
 //! ```toml
 //! [dependencies]
-//! beam = { package = "apache-beam", version = "0.1", features = ["prism"] }
+//! apache-beam = { version = "0.1", features = ["prism", "mimalloc"] }
 //! ```
 //!
 //! Writing a pipeline using `beam::prelude::*`:
@@ -49,10 +49,10 @@
 //!
 //! # Link-time registration
 //!
-//! Filesystems and runners register through [`inventory`], which sees only the crates
-//! that the linker keeps. Rust drops an rlib that nothing refers to, so this crate holds
-//! a `use ... as _` for each optional dependency. Then you do not have to name those
-//! crates only to keep them linked.
+//! Filesystems (`gs://`) and runners register through [`inventory`], which sees only
+//! the crates that the linker keeps. Rust drops an rlib that nothing refers to, so this
+//! crate holds a `use ... as _` for each optional dependency. Then you do not have to
+//! name `beam-io-gcp` or `beam-harness` only to keep them linked.
 //!
 //! [`inventory`]: https://docs.rs/inventory
 
@@ -62,6 +62,7 @@ pub use beam_model as model;
 #[cfg(feature = "fluent")]
 pub use beam_fluent as fluent;
 
+/// Logging setup for pipeline binaries.
 #[cfg(feature = "harness")]
 pub mod logging {
     pub use beam_harness::logging::init_logging;
@@ -73,6 +74,10 @@ pub use beam_testing as testing;
 pub mod io {
     #[cfg(feature = "io-file")]
     pub use beam_io_file as file;
+
+    /// Beam schema and `Row` bridge to JSON: `beam::io::json::JsonReader` and `write_json`.
+    #[cfg(feature = "json")]
+    pub use beam_io_json as json;
 }
 
 pub mod runners {
@@ -85,7 +90,7 @@ pub mod runners {
     pub use beam_runner_prism as prism;
 }
 
-/// Force-links optional dependencies so that their `inventory` registrations stay.
+/// Force-links optional dependencies so their [`inventory`] registrations stay.
 ///
 /// Downstream crates often import only `beam::prelude::*` and omit direct references
 /// to `beam::io::*`. This module forces the linker to retain the registration symbols
@@ -102,6 +107,7 @@ mod link {
 
     #[cfg(feature = "prism")]
     pub(crate) use beam_runner_prism as _;
+
 }
 
 /// All that an ordinary pipeline needs, in both styles.
