@@ -29,6 +29,11 @@
 
 mod block_scan;
 mod common;
+mod datum_common;
+mod datum_decode;
+mod datum_encode;
+mod datum_parity;
+mod datum_parity_complex;
 mod golden;
 mod header_reads;
 mod sink_and_reader;

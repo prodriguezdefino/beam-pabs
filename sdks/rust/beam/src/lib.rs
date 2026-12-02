@@ -83,6 +83,9 @@ pub mod io {
     #[cfg(feature = "avro")]
     pub use beam_io_avro as avro;
 
+    /// Beam schema and `Row` bridge to Protocol Buffers: `beam::io::proto::ProtoSchema`.
+    #[cfg(feature = "proto")]
+    pub use beam_io_proto as proto;
 }
 
 pub mod runners {
