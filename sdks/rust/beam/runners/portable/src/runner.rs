@@ -123,6 +123,7 @@ pub struct PreparedLaunch {
     environment: ResolvedEnvironment,
     configured_endpoint: Option<String>,
     job_name: String,
+    job_options: PipelineOptions,
     pipeline_options: Struct,
     detached: bool,
     wait: bool,
@@ -221,6 +222,7 @@ impl PreparedLaunch {
             environment,
             configured_endpoint,
             job_name,
+            job_options,
             pipeline_options,
             detached,
             wait,
@@ -304,8 +306,12 @@ impl PreparedLaunch {
                 }
             }
             ResolvedEnvironment::Loopback => {
-                let worker_pool =
-                    WorkerPool::start(None, Arc::new(pipeline.transform_handlers())).await?;
+                let worker_pool = WorkerPool::start(
+                    None,
+                    Arc::new(pipeline.transform_handlers()),
+                    &self.job_options,
+                )
+                .await?;
                 let pool_endpoint = worker_pool.endpoint().to_string();
                 worker_pool_opt = Some(worker_pool);
 

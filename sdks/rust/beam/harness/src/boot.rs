@@ -24,12 +24,13 @@
 //! `/opt/apache/beam/worker_binary`. Otherwise, the runner stages the binary for boot
 //! to fetch at startup.
 //!
-//! Startup:
-//! 1. Parse the runner's worker flags.
-//! 2. Get the environment's artifacts and the job's options from the ProvisionService.
-//! 3. Use the pre-baked binary, or fetch the staged one over `ArtifactRetrievalService`.
-//! 4. Write the driver's options snapshot to a file and re-execute the binary with the
-//!    worker flags plus `--options_file`, so it rebuilds the identical graph and serves it.
+//! At startup, boot parses worker flags. With `--worker_pool`, it serves
+//! `BeamFnExternalWorkerPool` and spawns a child `boot` process for each `StartWorker` call.
+//! In worker mode, it queries `ProvisionService` for provision metadata and job options,
+//! resolves the pre-baked binary or fetches the staged binary over
+//! `ArtifactRetrievalService`, writes the options snapshot to `--options_file` (falling back
+//! to a snapshot of the forwarded portable worker options when another SDK driver omits
+//! `rust_options`), and re-executes the binary so it rebuilds and serves the pipeline graph.
 
 use std::env;
 use std::fs::Permissions;
@@ -42,15 +43,16 @@ use std::process::Command;
 use clap::Parser;
 use tokio::fs;
 use tonic::Request;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use beam::internals::MAX_MESSAGE_BYTES;
-use beam::options::{HarnessOptions, SDK_OPTIONS_OPTION, parse_args};
+use beam::options::{HarnessOptions, OptionsSnapshot, SDK_OPTIONS_OPTION, parse_args};
 use beam::pipeline::{PREBAKED_WORKER_BINARY_PATH, URN_ARTIFACT_TYPE_URL};
 use beam_harness::grpc;
-use beam_harness::init_logging;
+use beam_harness::logging::init_logging;
 use beam_harness::provisioning::{
-    BootError, DEFAULT_WORKER_BINARY_DIR, WorkerBinary, artifact_endpoint, resolve_worker_binary,
+    BootError, DEFAULT_WORKER_BINARY_DIR, RUNNER_CAPABILITIES_ENV, RunnerCapabilities,
+    WorkerBinary, artifact_endpoint, portable_worker_options, resolve_worker_binary,
     sdk_options_from, worker_dir, worker_flags, worker_options, write_artifact,
 };
 use beam_harness::worker_pool::{DEFAULT_WORKER_POOL_PORT, ProcessWorkerPool};
@@ -185,17 +187,27 @@ async fn boot(args: HarnessOptions) -> BootResult<()> {
             }
         };
 
-    let encoded = sdk_options_from(&info).ok_or_else(|| {
-        format!(
-            "Provision info carries no '{SDK_OPTIONS_OPTION}'. The pipeline cannot rebuild \
-             the graph its driver submitted without the driver's options."
-        )
-    })?;
-    let options_file = write_options_file(&work_dir, encoded).await?;
+    // Only a Rust driver sends an options snapshot. For a driver of another SDK, the snapshot
+    // holds the worker options that it forwarded.
+    let encoded = match sdk_options_from(&info) {
+        Some(encoded) => encoded.to_string(),
+        None => {
+            info!(
+                "Provision info has no '{SDK_OPTIONS_OPTION}': a driver of another SDK \
+                 submitted the job. The worker gets only the worker options that it forwarded."
+            );
+            OptionsSnapshot::default()
+                .with_group(&portable_worker_options(&info))?
+                .encode()
+        }
+    };
+    let options_file = write_options_file(&work_dir, &encoded).await?;
 
-    let final_args = worker_options(args, &info, options_file);
+    let final_args = worker_options(args, &info, Some(options_file));
 
-    Err(exec_pipeline(&binary, &final_args))
+    let capabilities = RunnerCapabilities::from(&info);
+    debug!("The runner declares {} capabilities", capabilities.len());
+    Err(exec_pipeline(&binary, &final_args, &capabilities))
 }
 
 /// Writes the driver's encoded options snapshot for the pipeline binary.
@@ -266,9 +278,14 @@ async fn materialize(
     Ok(path)
 }
 
-/// Replaces this process with the pipeline binary; returns only on failure. The pipeline
-/// stays PID 1, so the runner's health checks and signals reach it directly.
-fn exec_pipeline(binary: &Path, args: &HarnessOptions) -> BootError {
+/// Replaces this process with the pipeline binary; returns only on failure.
+/// The pipeline keeps this process's PID (PID 1 when boot is the container
+/// entrypoint), so the runner's health checks and signals reach it directly.
+fn exec_pipeline(
+    binary: &Path,
+    args: &HarnessOptions,
+    capabilities: &RunnerCapabilities,
+) -> BootError {
     let worker_flags = worker_flags(args);
 
     info!(
@@ -277,5 +294,9 @@ fn exec_pipeline(binary: &Path, args: &HarnessOptions) -> BootError {
         worker_flags
     );
 
-    Command::new(binary).args(worker_flags).exec().into()
+    Command::new(binary)
+        .args(worker_flags)
+        .env(RUNNER_CAPABILITIES_ENV, capabilities.to_string())
+        .exec()
+        .into()
 }
