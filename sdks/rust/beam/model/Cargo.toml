@@ -41,7 +41,7 @@ tonic-prost-build = { workspace = true }
 # No [lints] workspace opt-in: this crate is entirely tonic/prost generated code.
 
 # These are used by the generated code `tonic::include_proto!` pulls in from OUT_DIR,
-# which cargo-machete does not scan.
-[package.metadata.cargo-machete]
+# which cargo-shear does not scan.
+[package.metadata.cargo-shear]
 ignored = ["prost", "prost-types", "tonic-prost"]
 
