@@ -45,6 +45,13 @@ pub mod io {
     pub use beam_io_file as file;
 }
 
+pub mod runners {
+    pub use beam_core::runners::*;
+
+    #[cfg(feature = "prism")]
+    pub use beam_runner_prism as prism;
+}
+
 /// Force-links optional dependencies so that their `inventory` registrations stay.
 ///
 /// Downstream crates often import only `beam::prelude::*` and omit direct references
@@ -56,6 +63,9 @@ mod link {
 
     #[cfg(feature = "harness")]
     pub(crate) use beam_harness as _;
+
+    #[cfg(feature = "prism")]
+    pub(crate) use beam_runner_prism as _;
 }
 
 /// All that an ordinary pipeline needs.
