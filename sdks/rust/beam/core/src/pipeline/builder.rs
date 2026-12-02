@@ -39,7 +39,7 @@ use crate::options::PipelineOptions;
 use crate::runners::{self, PipelineResult, PipelineRunner, RunnerError};
 use crate::schema::Schema;
 use crate::transforms::display_data::DisplayDataBuilder;
-use crate::transforms::{PTransform, TryPTransform};
+use crate::transforms::{PTransform, TransformFn, TryPTransform};
 use crate::values::{IsBounded, PBegin, PCollection, PInput, POutput};
 
 impl Default for Pipeline {
@@ -296,9 +296,30 @@ impl Pipeline {
         output
     }
 
+    /// Applies one primitive as the transform `name`. `build` gets the resolved name, adds
+    /// exactly one primitive with it, and returns the output.
+    pub(crate) fn add_scoped_primitive<O: POutput>(
+        &self,
+        name: &str,
+        build: impl FnOnce(String) -> O,
+    ) -> O {
+        self.apply_scoped(name, HashMap::new(), || build(self.primitive_name(name)))
+    }
+
     /// The full name of the transform that is expanding, or `None` at the root.
     pub fn scope_name(&self) -> Option<String> {
         self.lock().scope_name().map(str::to_string)
+    }
+
+    /// Sets the spec of the composite node of the transform that is expanding, for a runner
+    /// that recognizes or replaces the composite. A primitive node ignores it.
+    pub fn record_composite_spec(&self, urn: &str, payload: Vec<u8>) {
+        if let Some(scope) = self.lock().current_scope_mut() {
+            scope.spec = Some(proto::FunctionSpec {
+                urn: urn.to_string(),
+                payload,
+            });
+        }
     }
 
     /// Populates display data on the innermost open scope when `populate` emits any items.
@@ -311,6 +332,13 @@ impl Pipeline {
             && let Some(scope) = self.lock().current_scope_mut()
         {
             scope.display_data = items;
+        }
+    }
+
+    /// Adds an annotation to the node of the transform that is expanding.
+    pub fn record_annotation(&self, key: &str, value: Vec<u8>) {
+        if let Some(scope) = self.lock().current_scope_mut() {
+            scope.annotations.insert(key.to_string(), value);
         }
     }
 
@@ -439,6 +467,33 @@ impl Pipeline {
         Tform: PTransform<PBegin>,
     {
         self.begin().apply(name, transform)
+    }
+
+    /// Applies a root transform whose expansion can fail, under the name `name`.
+    pub fn try_apply<Tform>(
+        &self,
+        name: impl Into<String>,
+        transform: Tform,
+    ) -> Result<Tform::Output, Tform::Error>
+    where
+        Tform: TryPTransform<PBegin>,
+    {
+        self.begin().try_apply(name, transform)
+    }
+
+    /// Registers the executable handler under `key`, replacing any existing one.
+    ///
+    /// The harness derives `key` from the transform payload. For a `ParDo`, `key` is the
+    /// `do_fn` payload: the unique name that
+    /// [`ParDoRegistration`](crate::internals::ParDoRegistration) sets. Lookup is exact.
+    /// The worker rebuilds the same graph, so a miss is a graph-construction bug.
+    pub(crate) fn register_transform_handler(&self, key: impl Into<String>, handler: TransformFn) {
+        self.lock().transform_handlers.insert(key.into(), handler);
+    }
+
+    /// Returns a map of registered transform handlers.
+    pub(crate) fn transform_handlers(&self) -> HashMap<String, TransformFn> {
+        self.lock().transform_handlers.clone()
     }
 
     /// Replaces the default and Rust environments with a Docker environment that runs
