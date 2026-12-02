@@ -81,6 +81,9 @@ pub mod io {
 pub mod runners {
     pub use beam_core::runners::*;
 
+    #[cfg(feature = "dataflow")]
+    pub use beam_runner_dataflow as dataflow;
+
     #[cfg(feature = "prism")]
     pub use beam_runner_prism as prism;
 }
@@ -99,6 +102,9 @@ mod link {
 
     #[cfg(feature = "harness")]
     pub(crate) use beam_harness as _;
+
+    #[cfg(feature = "dataflow")]
+    pub(crate) use beam_runner_dataflow as _;
 
     #[cfg(feature = "prism")]
     pub(crate) use beam_runner_prism as _;

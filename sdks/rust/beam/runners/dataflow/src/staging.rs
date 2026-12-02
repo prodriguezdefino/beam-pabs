@@ -212,7 +212,6 @@ fn worker_binary_uri(staging_location: &str, hash: &str) -> String {
 
 /// Returns `(worker_gcs_uri, sha256_hash)` where [`stage_worker_binary`] stages
 /// `binary_path`, without an upload.
-#[expect(dead_code, reason = "the runner in the next commit uses it")]
 pub(crate) fn locate_worker_binary(
     staging_location: &str,
     binary_path: &Path,
