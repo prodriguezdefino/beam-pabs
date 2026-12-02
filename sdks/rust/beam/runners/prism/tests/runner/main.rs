@@ -18,4 +18,5 @@
  */
 
 mod job_handle_test;
+mod prism_runner_test;
 mod server_test;
