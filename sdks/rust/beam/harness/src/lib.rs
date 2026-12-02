@@ -24,6 +24,7 @@ pub mod grpc;
 pub mod logging;
 #[doc(hidden)]
 pub mod provisioning;
+pub mod state;
 #[doc(hidden)]
 pub mod worker_pool;
 
