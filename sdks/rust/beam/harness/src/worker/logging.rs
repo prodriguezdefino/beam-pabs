@@ -102,10 +102,6 @@ impl GlobalLoggingClient {
         }
     }
 
-    pub(super) fn client(&self) -> Option<&LoggingClient> {
-        self.client.as_ref()
-    }
-
     /// Removes the global handle, drops the client so queued entries drain, and waits for
     /// the streaming task up to [`FLUSH_TIMEOUT`].
     pub(super) async fn shutdown(mut self) {
