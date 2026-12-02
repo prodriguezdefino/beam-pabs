@@ -20,6 +20,7 @@
 //! Apache Beam Rust worker harness: the worker side of the Fn API (control, data, state and
 //! logging streams, and bundle execution).
 
+pub mod bundle_processor;
 pub mod data;
 pub mod grpc;
 pub mod logging;
