@@ -25,6 +25,7 @@ pub mod logging;
 #[doc(hidden)]
 pub mod provisioning;
 pub mod state;
+pub mod user_state;
 #[doc(hidden)]
 pub mod worker_pool;
 
