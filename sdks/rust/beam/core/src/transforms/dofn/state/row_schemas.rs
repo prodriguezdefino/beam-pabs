@@ -67,7 +67,6 @@ impl StateRowSchemas {
     }
 
     /// The state ids that have a schema.
-    #[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
     pub(crate) fn state_ids(&self) -> impl Iterator<Item = &str> {
         self.values
             .keys()
