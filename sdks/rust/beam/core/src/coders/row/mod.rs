@@ -34,17 +34,21 @@ mod element;
 mod encode;
 pub(crate) mod header;
 mod skip;
+pub(crate) mod walk;
 
 pub(crate) use decode::decode_field_value;
 pub use element::{RowElementCoder, RowStructCoder};
 pub(crate) use encode::encode_field_value;
 pub(crate) use skip::skip_field_value;
+pub use walk::{RowOps, RowVisitor, RowWalk, WireValue};
 
 use std::io::{self, Error as IoError, ErrorKind};
 use std::sync::Arc;
 
 use crate::coders::URN_ROW;
-use crate::coders::traits::{Coder, CoderError, CoderRegistry, Context, DefaultCoder};
+use crate::coders::traits::{
+    Coder, CoderError, CoderRegistry, Context, DecodeContext, DefaultCoder,
+};
 use crate::schema::{Row, Schema};
 use header::{bit_is_null, read_row_header, write_row_header};
 
@@ -187,18 +191,14 @@ impl DefaultCoder for Row {
     }
 
     fn decode_element(reader: &mut &[u8]) -> Result<Self, CoderError> {
-        Self::decode_in_context(
-            reader,
-            Context::Nested,
-            &crate::coders::DecodeContext::default(),
-        )
+        Self::decode_in_context(reader, Context::Nested, &DecodeContext::default())
     }
 
     /// A row has the same bytes in each context.
     fn decode_in_context(
         reader: &mut &[u8],
         _context: Context,
-        decode_cx: &crate::coders::DecodeContext<'_>,
+        decode_cx: &DecodeContext<'_>,
     ) -> Result<Self, CoderError> {
         let schema = decode_cx.schema.ok_or_else(|| {
             CoderError::Format(

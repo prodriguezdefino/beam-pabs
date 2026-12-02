@@ -24,6 +24,7 @@ use std::sync::Arc;
 use beam_model::pipeline as proto;
 use prost::Message;
 
+use super::reshuffle::Reshuffle;
 use super::{DisplayDataBuilder, ElementSink, Impulse, PTransform, ParDo, TransformFn};
 use crate::coders::DefaultCoder;
 use crate::pipeline::URN_RUST_DOFN_CREATE;
@@ -90,9 +91,16 @@ impl<T: DefaultCoder> PTransform<PBegin> for Create<T> {
             urn: URN_RUST_DOFN_CREATE.to_string(),
             payload: CreatePayload { elements }.encode_to_vec(),
         };
-        pipeline
+        let out_pcoll = pipeline
             .apply("Impulse", Impulse::new())
-            .apply("Process", ParDo::from_spec(do_fn, coder_id))
+            .apply("Process", ParDo::from_spec(do_fn, coder_id));
+
+        // One `Process` call emits every element in one bundle. Without the shuffle, all work
+        // that fuses after `Create` runs on one worker.
+        match self.elements.len() {
+            0 | 1 => out_pcoll,
+            _ => out_pcoll.apply("Reshuffle", Reshuffle::new()),
+        }
     }
 }
 
