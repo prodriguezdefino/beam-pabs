@@ -43,13 +43,13 @@ pub use crate::schema::BeamEnum;
 pub use crate::schema::{BeamRow, Row, Schema};
 pub use crate::time::Instant;
 pub use crate::transforms::{
-    BagState, BatchElements, CoGbkResult,
+    BagState, BatchElements, BroadcastInnerJoin, BroadcastLeftJoin, CoGbkResult,
     CoGroupByKey, CombineFn, CombineGlobally, CombinePerKey, CombiningState, Compose,
     CountGlobally, CountPerElement, Create, DoFn, Failure, Filter, FinishBundleContext, FlatMap,
-    Flatten, FromRows, GenerateSequence, GroupByKey, Impulse, Inspect,
-    KeyedPCollectionTuple, Map, MapState, Max, Mean, Min, MultimapState, NoTimers,
+    Flatten, FromRows, FullOuterJoin, GenerateSequence, GroupByKey, Impulse, InnerJoin, Inspect,
+    KeyedPCollectionTuple, LeftJoin, Map, MapState, Max, Mean, Min, MultimapState, NoTimers,
     OrderedListState, Outputs, PTransform, ParDo, Partition, PeriodicImpulse, ProcessContext,
-    Reshuffle, Sample, SetState, StatefulContext, StatefulDoFn, Sum, ToRows, Top,
+    Reshuffle, RightJoin, Sample, SetState, StatefulContext, StatefulDoFn, Sum, ToRows, Top,
     TryMap, TryPTransform, TupleTag, ValueState, Windowed, WithFailures, WithKeys,
 };
 #[cfg(feature = "derive")]
