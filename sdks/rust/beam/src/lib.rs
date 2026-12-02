@@ -73,6 +73,9 @@ pub use beam_testing as testing;
 pub mod io {
     #[cfg(feature = "io-file")]
     pub use beam_io_file as file;
+
+    #[cfg(feature = "gcp-gcs")]
+    pub use beam_io_gcp as gcp;
 }
 
 pub mod runners {
@@ -90,6 +93,9 @@ pub mod runners {
 mod link {
     #[cfg(feature = "io-file")]
     pub(crate) use beam_io_file as _;
+
+    #[cfg(feature = "gcp-gcs")]
+    pub(crate) use beam_io_gcp as _;
 
     #[cfg(feature = "harness")]
     pub(crate) use beam_harness as _;
