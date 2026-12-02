@@ -22,14 +22,14 @@
 use std::sync::Arc;
 
 use beam::internals::{SideInputError, SingletonBytes};
-use bytes::{Buf, Bytes, BytesMut};
+use bytes::{Buf, Bytes};
 
 use super::specs::CellKind;
 use crate::state::cache::{
     CacheKey, CacheKeyParts, CacheKeyRef, CachedPart, CachedValue, StateCache,
 };
 use crate::state::channel::StateChannel;
-use crate::state::framing::RunnerFraming;
+use crate::state::framing::{PagedElementBuffer, RunnerFraming};
 use crate::state::tables::{StateCellKey, StateCellKeyParts, StateCellRef};
 
 /// The pages of one side input cell, in runner order.
@@ -198,7 +198,7 @@ pub(super) struct ElementFramingIterator<'a> {
     pub(super) pages: CachedPageIterator<'a>,
     pub(super) framing: &'a RunnerFraming,
     /// Bytes of the current page that are not yet returned.
-    pub(super) buffer: Bytes,
+    pub(super) buffer: PagedElementBuffer,
     pub(super) tag: &'a str,
 }
 
@@ -206,45 +206,13 @@ impl Iterator for ElementFramingIterator<'_> {
     type Item = Result<Bytes, SideInputError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            let incomplete = if self.buffer.is_empty() {
-                None
-            } else {
-                match self.framing.first_value(&self.buffer) {
-                    Ok((element, used)) => {
-                        let item = self.buffer.slice(element);
-                        self.buffer.advance(used);
-                        return Some(self.framing.unframe_rows(item).map_err(|reason| {
-                            SideInputError::Framing {
-                                tag: self.tag.to_string(),
-                                reason,
-                            }
-                        }));
-                    }
-                    Err(reason) => Some(reason),
-                }
-            };
-            match (self.pages.next(), incomplete) {
-                (Some(Ok(page)), None) => self.buffer = page,
-                (Some(Ok(page)), Some(_)) => self.buffer = join(&self.buffer, &page),
-                (Some(Err(e)), _) => return Some(Err(e)),
-                (None, None) => return None,
-                (None, Some(reason)) => {
-                    self.buffer = Bytes::new();
-                    return Some(Err(SideInputError::Framing {
-                        tag: self.tag.to_string(),
-                        reason,
-                    }));
-                }
-            }
-        }
+        self.buffer.next_element(
+            self.framing,
+            || self.pages.next(),
+            |reason| SideInputError::Framing {
+                tag: self.tag.to_string(),
+                reason,
+            },
+        )
     }
-}
-
-/// `head` followed by `tail` in one buffer.
-fn join(head: &[u8], tail: &[u8]) -> Bytes {
-    let mut joined = BytesMut::with_capacity(head.len() + tail.len());
-    joined.extend_from_slice(head);
-    joined.extend_from_slice(tail);
-    joined.freeze()
 }
