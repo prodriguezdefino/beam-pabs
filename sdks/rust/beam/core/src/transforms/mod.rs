@@ -29,7 +29,9 @@
 use crate::pipeline::ResourceHints;
 use crate::values::{PInput, POutput};
 
+pub(crate) mod combine;
 mod composite;
+mod count;
 pub(crate) mod create;
 pub mod display_data;
 pub(crate) mod dofn;
@@ -47,6 +49,12 @@ mod partition;
 mod periodic_impulse;
 mod try_map;
 
+pub use combine::{
+    AnySample, ApproximateQuantiles, ApproximateUnique, CombineFn, CombineGlobally, CombinePerKey,
+    CombiningState, Compare, Compose, ComposePart, MapOutput, Max, Mean, Min, Natural, Numeric, On,
+    Reversed, Sample, Sum, Top,
+};
+pub use count::{CountGlobally, CountPerElement};
 pub use create::Create;
 // The derive macros: `Register` for `DoFn`, `StatefulDoFn` and `SplittableDoFn` types,
 // `State` for the state cells and `Timers` for the timer families of a `StatefulDoFn`.
