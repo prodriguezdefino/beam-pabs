@@ -235,6 +235,7 @@ dependencies = [
  "arrow-ipc",
  "arrow-schema",
  "chrono",
+ "criterion",
  "thiserror",
 ]
 
@@ -251,6 +252,7 @@ dependencies = [
  "foldhash 0.2.0",
  "globset",
  "inventory",
+ "moka",
  "prost",
  "serde",
  "snap",
