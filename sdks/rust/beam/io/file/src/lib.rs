@@ -26,14 +26,19 @@
 pub(crate) mod compression;
 pub(crate) mod filebasedsource;
 pub mod fileio;
+pub(crate) mod filename_policy;
 pub(crate) mod filesystem;
 pub(crate) mod sink;
 pub mod textio;
+pub(crate) mod write_files;
 
 pub use compression::{CompressedWriter, Compression};
 pub use filebasedsource::{
     DEFAULT_SPLIT_SIZE, FileBasedSource, FileBasedSourceFn, FileRecordReader,
     ReadAllViaFileBasedSource, file_initial_restriction, file_split_restriction,
+};
+pub use filename_policy::{
+    DefaultFilenamePolicy, FileNamingContext, FilenamePolicy, Windowing, format_shard_template,
 };
 pub use filesystem::{
     FileSystem, FileSystemRegistration, LocalFileSystem, exists, get_filesystem, read_to_bytes,
@@ -45,4 +50,10 @@ pub use filesystem::{GlobError, GlobMatcher, find_wildcard};
 pub use filesystem::{glob_match, parse_scheme};
 pub use sink::{
     FileFormat, FileOutput, FileSink, FileSinkWriter, FormatSink, StreamCompression, TextFormat,
+};
+pub use write_files::{DEFAULT_SHARD_TEMPLATE, WriteFiles};
+#[doc(hidden)]
+pub use write_files::{
+    FileResult, FileRouting, Finalizer, RoundRobinShards, WriteFilesOptions, WriterConfig,
+    default_temp_directory,
 };
