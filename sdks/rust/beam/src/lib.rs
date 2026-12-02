@@ -43,6 +43,11 @@ pub mod logging {
 #[cfg(feature = "testing")]
 pub use beam_testing as testing;
 
+pub mod io {
+    #[cfg(feature = "io-file")]
+    pub use beam_io_file as file;
+}
+
 pub mod runners {
     pub use beam_core::runners::*;
 
@@ -59,6 +64,8 @@ pub mod runners {
 /// to `beam::io::*`. This module forces the linker to retain the registration symbols
 /// from enabled feature crates.
 mod link {
+    #[cfg(feature = "io-file")]
+    pub(crate) use beam_io_file as _;
 
     #[cfg(feature = "harness")]
     pub(crate) use beam_harness as _;

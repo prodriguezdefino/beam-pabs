@@ -24,23 +24,25 @@
 
 use std::sync::{Arc, Mutex};
 
+use graph::PipelineInner;
+
 use crate::options::PipelineOptions;
 
-pub mod builder;
-pub mod constants;
-pub mod environment;
-pub mod error;
-pub mod graph;
+pub(crate) mod builder;
+pub(crate) mod constants;
+pub(crate) mod environment;
+pub(crate) mod error;
+pub(crate) mod graph;
 pub(crate) mod rebuild;
-pub mod resources;
-pub mod roots;
-pub mod validation;
+pub(crate) mod resources;
+pub(crate) mod roots;
+pub(crate) mod validation;
 
-pub use builder::InvalidConstruction;
+pub use builder::{InvalidConstruction, ResourceHintsScopeGuard};
 pub use constants::*;
 pub use environment::DockerEnvironment;
 pub use error::*;
-pub use graph::PipelineInner;
+pub use graph::collect_coder_closure;
 pub use resources::*;
 
 /// How a [`Pipeline`] expands cross-language transforms.
