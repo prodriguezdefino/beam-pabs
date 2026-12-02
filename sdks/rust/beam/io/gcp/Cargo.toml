@@ -30,7 +30,7 @@ test = false
 
 [features]
 # One feature per module: each enables only its own dependencies.
-default = ["gcs", "options", "secret-manager"]
+default = ["gcs", "pubsub", "options", "secret-manager"]
 options = ["dep:clap", "dep:inventory"]
 secret-manager = ["dep:google-cloud-secretmanager-v1", "dep:inventory"]
 gcs = [
@@ -43,11 +43,13 @@ gcs = [
     "dep:bytes",
     "dep:inventory",
 ]
+pubsub = ["dep:beam_external"]
 
 [dependencies]
 beam = { package = "apache-beam-core", path = "../../core", version = "2.79.0-SNAPSHOT", features = ["derive"] }
 beam_gcp_core = { workspace = true }
 beam_io_file = { workspace = true, optional = true }
+beam_external = { workspace = true, optional = true }
 clap = { workspace = true, optional = true }
 inventory = { workspace = true, optional = true }
 google-cloud-auth = { workspace = true, optional = true }
@@ -68,6 +70,11 @@ beam_test_utils = { workspace = true }
 name = "gcs"
 path = "tests/gcs/main.rs"
 required-features = ["gcs"]
+
+[[test]]
+name = "pubsub"
+path = "tests/pubsub/main.rs"
+required-features = ["pubsub"]
 
 [[test]]
 name = "options"
