@@ -20,7 +20,12 @@
 #[path = "../common/bundle.rs"]
 mod common;
 
+mod bundle_progress_test;
 mod bundle_split_test;
+mod channel_split_test;
 mod roots_test;
+mod sdf_checkpoint_roots_test;
+mod sdf_dynamic_split_test;
+mod sdf_truncate_split_test;
 mod timer_delivery_test;
 mod timer_tracking_test;

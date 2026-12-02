@@ -51,22 +51,29 @@ impl ManagedStream {
 }
 
 /// Managed stream entries reserved for a bundle's inbound endpoints before dialing.
-pub(crate) enum ReservedStreams {
+#[doc(hidden)]
+pub struct ReservedStreams(ReservedStreamsInner);
+
+enum ReservedStreamsInner {
     Empty,
     One(Arc<ManagedStream>),
     Many(Vec<Arc<ManagedStream>>),
 }
 
 impl ReservedStreams {
+    pub(super) fn empty() -> Self {
+        Self(ReservedStreamsInner::Empty)
+    }
+
     pub(super) fn push(&mut self, entry: Arc<ManagedStream>) {
-        match self {
-            Self::Empty => *self = Self::One(entry),
-            Self::One(first) if first.id == entry.id => {}
-            Self::One(first) => {
+        match &mut self.0 {
+            ReservedStreamsInner::Empty => self.0 = ReservedStreamsInner::One(entry),
+            ReservedStreamsInner::One(first) if first.id == entry.id => {}
+            ReservedStreamsInner::One(first) => {
                 let first = Arc::clone(first);
-                *self = Self::Many(vec![first, entry]);
+                self.0 = ReservedStreamsInner::Many(vec![first, entry]);
             }
-            Self::Many(entries) => {
+            ReservedStreamsInner::Many(entries) => {
                 if !entries.iter().any(|existing| existing.id == entry.id) {
                     entries.push(entry);
                 }
@@ -75,10 +82,21 @@ impl ReservedStreams {
     }
 
     pub(super) fn as_slice(&self) -> &[Arc<ManagedStream>] {
-        match self {
-            Self::Empty => &[],
-            Self::One(entry) => slice::from_ref(entry),
-            Self::Many(entries) => entries.as_slice(),
+        match &self.0 {
+            ReservedStreamsInner::Empty => &[],
+            ReservedStreamsInner::One(entry) => slice::from_ref(entry),
+            ReservedStreamsInner::Many(entries) => entries.as_slice(),
+        }
+    }
+
+    pub(super) fn with_ids<R>(&self, f: impl FnOnce(&[u64]) -> R) -> R {
+        match &self.0 {
+            ReservedStreamsInner::Empty => f(&[]),
+            ReservedStreamsInner::One(entry) => f(&[entry.id]),
+            ReservedStreamsInner::Many(entries) => {
+                let ids: Vec<u64> = entries.iter().map(|entry| entry.id).collect();
+                f(&ids)
+            }
         }
     }
 }
@@ -257,7 +275,7 @@ impl StreamRegistry {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let ids = self.table.load().all_ids();
-        let _ = self.shutdown.send(true);
+        self.shutdown.send_replace(true);
         self.table.store(Arc::new(StreamTable::Empty));
         ids
     }
