@@ -139,8 +139,9 @@ macro_rules! tuple_coder {
                 context: Context,
                 decode_cx: &DecodeContext<'_>,
             ) -> Result<Self, CoderError> {
+                let nested = decode_cx.nested();
                 Ok((
-                    $($T::decode_in_context(reader, Context::Nested, decode_cx)?,)+
+                    $($T::decode_in_context(reader, Context::Nested, &nested)?,)+
                     $L::decode_in_context(reader, context, decode_cx)?,
                 ))
             }

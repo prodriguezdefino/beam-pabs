@@ -252,8 +252,9 @@ impl<T: DefaultCoder> DefaultCoder for BeamIterable<T> {
         decode_cx: &DecodeContext<'_>,
     ) -> Result<Self, CoderError> {
         // The elements are nested in each context.
+        let elem_cx = decode_cx.nested();
         let (prefix, token) = read_iterable_prefix(reader, |r| {
-            T::decode_in_context(r, Context::Nested, decode_cx)
+            T::decode_in_context(r, Context::Nested, &elem_cx)
         })?;
         let Some(token) = token else {
             return Ok(Self::from_vec(prefix));
@@ -267,12 +268,13 @@ impl<T: DefaultCoder> DefaultCoder for BeamIterable<T> {
             prefix,
             token,
             move |r| {
-                let cx = DecodeContext {
+                let elem_cx = DecodeContext {
                     schema: schema.as_ref(),
                     field_map: field_map.as_ref(),
                     state_reader: suffix_state_reader.as_ref(),
+                    whole_element: false,
                 };
-                T::decode_in_context(r, Context::Nested, &cx)
+                T::decode_in_context(r, Context::Nested, &elem_cx)
             },
             decode_cx.state_reader.map(|r| r.as_ref()),
         )
