@@ -24,11 +24,17 @@
 //! message brokers, or databases—belong in separate crates.
 
 pub(crate) mod compression;
+pub(crate) mod filebasedsource;
 pub mod fileio;
 pub(crate) mod filesystem;
 pub(crate) mod sink;
+pub mod textio;
 
 pub use compression::{CompressedWriter, Compression};
+pub use filebasedsource::{
+    DEFAULT_SPLIT_SIZE, FileBasedSource, FileBasedSourceFn, FileRecordReader,
+    ReadAllViaFileBasedSource, file_initial_restriction, file_split_restriction,
+};
 pub use filesystem::{
     FileSystem, FileSystemRegistration, LocalFileSystem, exists, get_filesystem, read_to_bytes,
     read_to_string, register_filesystem, write_bytes,
