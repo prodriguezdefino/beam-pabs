@@ -57,7 +57,7 @@ macro_rules! validates_runner_tests {
 
 validates_runner_tests! {
             /// Core Beam model transforms: element-wise ParDo, GroupByKey, Combine,
-            /// Flatten, Partition.
+            /// Flatten, Partition, SDF.
             core_transforms {
                 // Element-wise & DoFn lifecycle.
                 map_and_filter => build_map_and_filter,
@@ -87,11 +87,13 @@ validates_runner_tests! {
                 reshuffle => build_reshuffle,
                 partition => build_partition,
                 partition_many => build_partition_many,
-                // Sequence generation.
+                // Sequence generation and splittable DoFns.
                 generate_sequence => build_generate_sequence,
                 generate_sequence_with_rate_in_fixed_windows =>
                     build_generate_sequence_with_rate_in_fixed_windows,
                 periodic_impulse => build_periodic_impulse,
+                sdf_self_checkpoint => build_sdf_self_checkpoint,
+                sdf_watermark_estimator => build_sdf_watermark_estimator,
             }
             /// Relational joins and CoGroupByKey.
             joins {
@@ -118,6 +120,43 @@ validates_runner_tests! {
                 empty_iterable_side_input => build_empty_iterable_side_input,
                 windowed_side_input => build_windowed_side_input,
                 side_input_multiple_and_coders => build_side_input_multiple_and_coders,
+            }
+            /// Stateful ParDo (ValueState, BagState, MapState, SetState, MultimapState,
+            /// OrderedListState), timers, window expiration, time-sorted input and bundle
+            /// lifecycle.
+            state_and_timers {
+                stateful_pardo => build_stateful_pardo,
+                combining_state => build_combining_state,
+                windowed_combining_state => build_windowed_combining_state,
+                windowed_stateful_pardo => build_windowed_stateful_pardo,
+                map_and_set_state => build_map_and_set_state,
+                map_and_set_state_clear => build_map_and_set_state_clear,
+                map_and_set_state_remove => build_map_and_set_state_remove,
+                ordered_list_state => build_ordered_list_state,
+                ordered_list_state_clear => build_ordered_list_state_clear,
+                multimap_state => build_multimap_state,
+                multimap_state_clear_remove => build_multimap_state_clear_remove,
+                on_window_expiration => build_on_window_expiration,
+                on_window_expiration_with_lateness => build_on_window_expiration_with_lateness,
+                on_window_expiration_same_key_two_windows =>
+                    build_on_window_expiration_same_key_two_windows,
+                bundle_lifecycle_batching => build_bundle_lifecycle_batching,
+                timer_strict_ordering => build_timer_strict_ordering,
+                timer_looping => build_timer_looping,
+                timer_output_timestamps => build_timer_output_timestamps,
+                timer_dynamic_tags => build_timer_dynamic_tags,
+                processing_time_timer => build_processing_time_timer,
+                timer_with_side_input => build_timer_with_side_input,
+                requires_time_sorted_input => build_requires_time_sorted_input,
+            }
+            /// Windowing and windowed aggregations.
+            windowing {
+                windowed_group_by_key => build_windowed_group_by_key,
+                sliding_windows_pardo => build_sliding_windows_pardo,
+                window_sums_gbk => build_window_sums_gbk,
+                window_sums_lifted => build_window_sums_lifted,
+                rewindow_preserves_multiplicity => build_rewindow_preserves_multiplicity,
+                timestamps_and_window_reify => build_timestamps_and_window_reify,
             }
             /// In-pipeline assertions (`passert`) and user metrics.
             assertions {
@@ -148,6 +187,16 @@ validates_runner_tests! {
                 bundle_finalization_with_side_input => build_bundle_finalization_with_side_input
                     [Expectation::Custom(check_bundle_finalization_with_side_input)],
             }
+            /// State cells: one state id in two DoFns, tagged outputs, a multimap cell after
+            /// every key is removed, ordered list ranges, and a triggered global combine.
+            state_more {
+                value_state_same_id_in_two_dofns => build_value_state_same_id_in_two_dofns,
+                stateful_dofn_tagged_outputs => build_stateful_dofn_tagged_outputs,
+                multimap_state_empty_after_remove => build_multimap_state_empty_after_remove,
+                ordered_list_state_read_range => build_ordered_list_state_read_range,
+                global_combine_with_defaults_and_trigger =>
+                    build_global_combine_with_defaults_and_trigger,
+            }
             /// Core transforms: empty and large-key grouping, reshuffle metadata, empty
             /// flattens, batching limits, an empty global combine and schema'd DoFns.
             core_more {
@@ -166,6 +215,46 @@ validates_runner_tests! {
                     build_schema_dofn_writes_rows_to_tagged_outputs,
                 schema_kept_through_filter => build_schema_kept_through_filter,
             }
+            /// Windowing: output times, re-windowing, windowed CoGroupByKey, reshuffle of
+            /// windowed data, session merging, `finish_bundle` output, windowed combines and
+            /// flatten.
+            windowing_more {
+                rewindow_with_output_time => build_rewindow_with_output_time,
+                cogroup_by_key_windowed => build_cogroup_by_key_windowed,
+                reshuffle_keeps_windows => build_reshuffle_keeps_windows,
+                reshuffle_after_group_by_key_keeps_windows =>
+                    build_reshuffle_after_group_by_key_keeps_windows,
+                session_windows_merge_in_group_by_key =>
+                    build_session_windows_merge_in_group_by_key,
+                group_by_key_output_time => build_group_by_key_output_time,
+                finish_bundle_windowed_output => build_finish_bundle_windowed_output,
+                windowed_combine_per_key => build_windowed_combine_per_key,
+                windowed_combine_globally => build_windowed_combine_globally,
+                flatten_preserves_windowing => build_flatten_preserves_windowing,
+            }
+            /// Timers: after a GroupByKey, reset, timers that set each other, watermark
+            /// holds, processing-time families, global window expiration, pipeline options
+            /// and tagged output timestamps.
+            timers_more {
+                gbk_then_timers => build_gbk_then_timers,
+                event_time_timer_reset => build_event_time_timer_reset,
+                timers_set_each_other => build_timers_set_each_other,
+                timer_output_hold => build_timer_output_hold,
+                processing_time_timer_output_hold => build_processing_time_timer_output_hold,
+                processing_time_timer_family => build_processing_time_timer_family,
+                on_window_expiration_global => build_on_window_expiration_global,
+                pipeline_options_in_dofn => build_pipeline_options_in_dofn,
+                tagged_output_timestamps => build_tagged_output_timestamps,
+            }
+            /// Splittable DoFns: side inputs, windowed side inputs across checkpoints,
+            /// tagged outputs and lifecycle order.
+            sdf_more {
+                sdf_side_input => build_sdf_side_input,
+                sdf_windowed_side_input => build_sdf_windowed_side_input,
+                sdf_windowed_side_input_checkpoints => build_sdf_windowed_side_input_checkpoints,
+                sdf_tagged_outputs => build_sdf_tagged_outputs,
+                sdf_lifecycle => build_sdf_lifecycle,
+            }
             /// DoFn lifecycle: call order of multi-output and stateful functions.
             lifecycle_more {
                 multi_output_dofn_lifecycle => build_multi_output_dofn_lifecycle,
@@ -179,6 +268,12 @@ validates_runner_tests! {
                 multi_output_pardo_empty_outputs => build_multi_output_pardo_empty_outputs,
                 impulse => build_impulse,
                 identity_composite => build_identity_composite,
+            }
+            /// The bounds of event time: the `Impulse` timestamp and the firing times at the
+            /// end of the global window.
+            time_bounds {
+                impulse_timestamp_is_min => build_impulse_timestamp_is_min,
+                end_of_global_window_firing_times => build_end_of_global_window_firing_times,
             }
             /// `Option` elements and KV values through `beam:coder:nullable:v1`, also around a
             /// Row that the runner length-prefixes.
@@ -329,14 +424,102 @@ pub struct RunnerSkip {
     pub reason: &'static str,
 }
 
+const BOTH: &[SuiteMode] = &[SuiteMode::Batch, SuiteMode::Streaming];
+
 /// Tests that a runner skips in batch or streaming mode because of a runner limit or bug.
-pub const RUNNER_SKIPS: &[RunnerSkip] = &[RunnerSkip {
-    id: "bundle_finalization_with_side_input",
-    runner: RunnerKind::Dataflow,
-    modes: &[SuiteMode::Streaming],
-    reason: "Streaming Engine sends FinalizeBundle only to stages that read a shuffled value \
-             stream, and this stage reads a GroupByKey",
-}];
+pub const RUNNER_SKIPS: &[RunnerSkip] = &[
+    RunnerSkip {
+        id: "multimap_state_empty_after_remove",
+        runner: RunnerKind::Prism,
+        modes: BOTH,
+        reason: "Prism MultimapKeysUserState still returns keys removed through MultimapUserState",
+    },
+    RunnerSkip {
+        id: "requires_time_sorted_input",
+        runner: RunnerKind::Dataflow,
+        modes: BOTH,
+        reason: "Runner V2 rejects beam:requirement:pardo:time_sorted_input:v1",
+    },
+    RunnerSkip {
+        id: "processing_time_timer",
+        runner: RunnerKind::Dataflow,
+        modes: &[SuiteMode::Batch],
+        reason: "Runner V2 batch does not fire processing-time timers",
+    },
+    RunnerSkip {
+        id: "processing_time_timer_output_hold",
+        runner: RunnerKind::Dataflow,
+        modes: &[SuiteMode::Batch],
+        reason: "Runner V2 batch does not fire processing-time timers",
+    },
+    RunnerSkip {
+        id: "processing_time_timer_family",
+        runner: RunnerKind::Dataflow,
+        modes: &[SuiteMode::Batch],
+        reason: "Runner V2 batch does not fire processing-time timers",
+    },
+    RunnerSkip {
+        id: "group_by_key_large_keys_10kb",
+        runner: RunnerKind::Dataflow,
+        modes: &[SuiteMode::Streaming],
+        reason: "Dataflow streaming does not support keys of 10 KiB or more",
+    },
+    RunnerSkip {
+        id: "group_by_key_large_keys_100kb",
+        runner: RunnerKind::Dataflow,
+        modes: &[SuiteMode::Streaming],
+        reason: "Dataflow streaming does not support keys of 10 KiB or more",
+    },
+    RunnerSkip {
+        id: "group_by_key_large_keys_1mb",
+        runner: RunnerKind::Dataflow,
+        modes: &[SuiteMode::Streaming],
+        reason: "Dataflow streaming does not support keys of 10 KiB or more",
+    },
+    RunnerSkip {
+        id: "group_by_key_large_keys_10mb",
+        runner: RunnerKind::Dataflow,
+        modes: BOTH,
+        reason: "Dataflow does not support keys of 10 MiB or more (10 KiB in streaming)",
+    },
+    RunnerSkip {
+        id: "group_by_key_large_keys_100mb",
+        runner: RunnerKind::Dataflow,
+        modes: BOTH,
+        reason: "Dataflow does not support keys of 10 MiB or more (10 KiB in streaming)",
+    },
+    RunnerSkip {
+        id: "multimap_state",
+        runner: RunnerKind::Dataflow,
+        modes: &[SuiteMode::Streaming],
+        reason: "Streaming Engine returns no values for a multimap key that only got appends",
+    },
+    RunnerSkip {
+        id: "multimap_state_clear_remove",
+        runner: RunnerKind::Dataflow,
+        modes: &[SuiteMode::Streaming],
+        reason: "Streaming Engine returns no values for a multimap key that only got appends",
+    },
+    RunnerSkip {
+        id: "multimap_state_empty_after_remove",
+        runner: RunnerKind::Dataflow,
+        modes: &[SuiteMode::Streaming],
+        reason: "Streaming Engine returns no values for a multimap key that only got appends",
+    },
+    RunnerSkip {
+        id: "rewindow_with_output_time",
+        runner: RunnerKind::Dataflow,
+        modes: &[SuiteMode::Batch],
+        reason: "Runner V2 batch ignores OutputTime::LatestInPane on GlobalWindows (apache/beam#20931)",
+    },
+    RunnerSkip {
+        id: "bundle_finalization_with_side_input",
+        runner: RunnerKind::Dataflow,
+        modes: &[SuiteMode::Streaming],
+        reason: "Streaming Engine sends FinalizeBundle only to stages that read a shuffled value \
+                 stream, and this stage reads a GroupByKey",
+    },
+];
 
 /// Returns the skip reason when `(runner, mode)` skips `id`, or `None` when it runs `id`.
 pub fn runner_skip_reason(id: &str, runner: RunnerKind, mode: SuiteMode) -> Option<&'static str> {
