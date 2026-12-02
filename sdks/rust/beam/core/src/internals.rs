@@ -33,6 +33,7 @@ use crate::pipeline::{Pipeline, URN_PAR_DO};
 use crate::values::{PCollection, POutput};
 
 pub use crate::metrics::scope::process_wide_container;
+pub use crate::transforms::co_group_by_key::RawUnionValue;
 pub use crate::transforms::combine::combine_internals::Table as CombineTable;
 pub use crate::transforms::combine::registered::{
     CombineStage, UnknownCombineStage, registered_combine_handler,

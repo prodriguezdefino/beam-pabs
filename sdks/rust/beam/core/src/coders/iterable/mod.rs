@@ -29,9 +29,9 @@ pub use state::{decode_beam_iterable, decode_iterable_with_state};
 
 use std::fmt;
 use std::iter::FusedIterator;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use state::{open_beam_iterable_suffix, read_iterable_prefix};
+use state::{open_beam_iterable_reopenable_suffix, read_iterable_prefix};
 
 use crate::coders::URN_ITERABLE;
 use crate::coders::composite::{IterableCoder, encode_iterable_elements};
@@ -45,6 +45,10 @@ pub type PageStream = Box<dyn Iterator<Item = Result<Vec<u8>, CoderError>> + Sen
 /// Single-pass iterator over the state-backed suffix of an iterable.
 #[doc(hidden)]
 pub type StreamingSuffix<T> = Box<dyn Iterator<Item = Result<T, CoderError>> + Send>;
+
+/// Closure that reopens a state-backed iterable from its first element.
+pub(crate) type StreamOpener<T> =
+    Arc<dyn Fn() -> Result<StreamingSuffix<T>, CoderError> + Send + Sync>;
 
 /// Opens runner state streams for continuation tokens.
 pub trait StateStreamReader: Send + Sync {
@@ -62,12 +66,19 @@ pub trait StateStreamReader: Send + Sync {
 /// an error until you collect it with [`into_vec`](Self::into_vec).
 pub struct BeamIterable<T> {
     prefix: Vec<T>,
-    suffix: Option<OwnedSuffix<T>>,
+    suffix: Option<Box<StateSuffix<T>>>,
 }
 
 /// The suffix, owned by one `BeamIterable`. The `Mutex` only makes the type `Sync`, which
 /// element types need. It is read through `get_mut` and `into_inner`, which never lock.
 type OwnedSuffix<T> = Mutex<StreamingSuffix<T>>;
+
+/// State-backed tail of a [`BeamIterable`] and its optional reopen closure. Boxed so an
+/// in-memory iterable stores only one null pointer.
+struct StateSuffix<T> {
+    stream: OwnedSuffix<T>,
+    reopen: Option<StreamOpener<T>>,
+}
 
 impl<T> BeamIterable<T> {
     /// Creates an in-memory iterable from `elements`.
@@ -83,8 +94,43 @@ impl<T> BeamIterable<T> {
     pub fn with_suffix(prefix: Vec<T>, suffix: StreamingSuffix<T>) -> Self {
         Self {
             prefix,
-            suffix: Some(Mutex::new(suffix)),
+            suffix: Some(Box::new(StateSuffix {
+                stream: Mutex::new(suffix),
+                reopen: None,
+            })),
         }
+    }
+
+    /// Creates an iterable with a streaming suffix and a closure that reopens it from the
+    /// start of the inlined prefix.
+    pub(crate) fn with_reopenable_suffix(
+        prefix: Vec<T>,
+        suffix: StreamingSuffix<T>,
+        reopen: StreamOpener<T>,
+    ) -> Self {
+        Self {
+            prefix,
+            suffix: Some(Box::new(StateSuffix {
+                stream: Mutex::new(suffix),
+                reopen: Some(reopen),
+            })),
+        }
+    }
+
+    /// Takes the elements without wrapping in an iterator if the iterable is in memory.
+    pub(crate) fn try_into_in_memory(self) -> Result<Vec<T>, Self> {
+        if self.suffix.is_none() {
+            Ok(self.prefix)
+        } else {
+            Err(self)
+        }
+    }
+
+    /// Returns a closure that reopens this state-backed iterable from its first element.
+    pub(crate) fn reopen_fn(&self) -> Option<StreamOpener<T>> {
+        self.suffix
+            .as_ref()
+            .and_then(|s| s.reopen.as_ref().map(Arc::clone))
     }
 
     /// Returns `true` when all elements are already in memory.
@@ -109,7 +155,7 @@ impl<T> BeamIterable<T> {
     /// Collects all elements, and fetches the state suffix.
     pub fn into_vec(self) -> Result<Vec<T>, CoderError> {
         let prefix = self.prefix;
-        match self.suffix.map(Mutex::into_inner) {
+        match self.suffix.map(|s| s.stream.into_inner()) {
             None => Ok(prefix),
             Some(Err(_)) => Err(poisoned()),
             Some(Ok(mut suffix)) => suffix.try_fold(prefix, |mut elements, item| {
@@ -123,7 +169,7 @@ impl<T> BeamIterable<T> {
     pub fn try_into_iter(self) -> BeamIterableTryIntoIter<T> {
         BeamIterableTryIntoIter {
             prefix: self.prefix.into_iter(),
-            suffix: self.suffix,
+            suffix: self.suffix.map(|s| s.stream),
         }
     }
 }
@@ -289,20 +335,20 @@ impl<T: DefaultCoder> DefaultCoder for BeamIterable<T> {
     ) -> Result<Self, CoderError> {
         // The elements are nested in each context.
         let elem_cx = decode_cx.nested();
-        let (prefix, token) = read_iterable_prefix(reader, |r| {
+        let (prefix, continuation) = read_iterable_prefix(reader, |r| {
             T::decode_in_context(r, Context::Nested, &elem_cx)
         })?;
-        let Some(token) = token else {
+        let Some(continuation) = continuation else {
             return Ok(Self::from_vec(prefix));
         };
         // The suffix decoder outlives this call, so it owns its context. Each clone is an
         // `Arc` clone and runs only when a continuation token arrives.
-        let schema = decode_cx.schema.cloned();
+        let schema = decode_cx.schema.map(Arc::clone);
         let field_map = decode_cx.field_map.cloned();
-        let suffix_state_reader = decode_cx.state_reader.cloned();
-        open_beam_iterable_suffix(
+        let suffix_state_reader = decode_cx.state_reader.map(Arc::clone);
+        open_beam_iterable_reopenable_suffix(
             prefix,
-            token,
+            continuation,
             move |r| {
                 let elem_cx = DecodeContext {
                     schema: schema.as_ref(),
@@ -312,7 +358,7 @@ impl<T: DefaultCoder> DefaultCoder for BeamIterable<T> {
                 };
                 T::decode_in_context(r, Context::Nested, &elem_cx)
             },
-            decode_cx.state_reader.map(|r| r.as_ref()),
+            decode_cx.state_reader,
         )
     }
 

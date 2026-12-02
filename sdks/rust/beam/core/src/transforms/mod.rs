@@ -29,6 +29,7 @@
 use crate::pipeline::ResourceHints;
 use crate::values::{PInput, POutput};
 
+pub(crate) mod co_group_by_key;
 pub(crate) mod combine;
 mod composite;
 mod count;
@@ -44,11 +45,13 @@ mod group_by_key;
 pub(crate) mod handler;
 mod impulse;
 mod inspect;
+mod join;
 mod map;
 mod partition;
 mod periodic_impulse;
 mod try_map;
 
+pub use co_group_by_key::{CoGbkResult, CoGroupByKey, KeyedPCollectionTuple, TupleTag};
 pub use combine::{
     AnySample, ApproximateQuantiles, ApproximateUnique, CombineFn, CombineGlobally, CombinePerKey,
     CombiningState, Compare, Compose, ComposePart, MapOutput, Max, Mean, Min, Natural, Numeric, On,
@@ -78,6 +81,9 @@ pub use group_by_key::GroupByKey;
 pub(crate) use handler::{BundleHandler, ElementSink, HandlerInstance, TransformFn, TypedElement};
 pub use impulse::Impulse;
 pub use inspect::Inspect;
+pub use join::{
+    BroadcastInnerJoin, BroadcastLeftJoin, FullOuterJoin, InnerJoin, LeftJoin, RightJoin,
+};
 pub use map::Map;
 pub use partition::Partition;
 pub use periodic_impulse::PeriodicImpulse;
