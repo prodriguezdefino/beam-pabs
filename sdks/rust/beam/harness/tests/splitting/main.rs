@@ -17,4 +17,8 @@
  * under the License.
  */
 
+#[path = "../common/bundle.rs"]
+mod common;
+
 mod bundle_split_test;
+mod roots_test;
