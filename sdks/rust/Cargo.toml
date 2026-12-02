@@ -24,6 +24,7 @@ members = [
     "beam/core",
     "beam/fluent",
     "beam/io/file",
+    "beam/io/managed",
     "beam/test-utils",
     "beam/harness",
     "beam/external",
@@ -105,11 +106,12 @@ zstd = { version = "0.14", default-features = false }
 foldhash = "0.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
+base64 = "0.22"
 sha2 = "0.11"
 moka = { version = "0.12", default-features = false, features = ["sync"] }
 arc-swap = "1.7"
-ureq = { version = "3", default-features = false, features = ["rustls"] }
 serde-saphyr = "1"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 proc-macro2 = "1.0"
 quote = "1.0"
 syn = { version = "3", features = ["full"] }
@@ -128,6 +130,7 @@ beam_harness = { package = "apache-beam-harness", path = "beam/harness", version
 beam_external = { package = "apache-beam-external", path = "beam/external", version = "2.79.0-SNAPSHOT" }
 beam_expansion = { package = "apache-beam-expansion", path = "beam/expansion", version = "2.79.0-SNAPSHOT" }
 beam_io_file = { package = "apache-beam-io-file", path = "beam/io/file", version = "2.79.0-SNAPSHOT" }
+beam_io_managed = { package = "apache-beam-io-managed", path = "beam/io/managed", version = "2.79.0-SNAPSHOT" }
 beam_runner_prism = { package = "apache-beam-runner-prism", path = "beam/runners/prism", version = "2.79.0-SNAPSHOT" }
 beam_testing = { package = "apache-beam-testing", path = "beam/testing", version = "2.79.0-SNAPSHOT" }
 beam_test_utils = { package = "apache-beam-test-utils", path = "beam/test-utils", version = "2.79.0-SNAPSHOT" }
