@@ -27,6 +27,7 @@ members = [
     "beam/io/gcp/core",
     "beam/io/arrow",
     "beam/io/avro",
+    "beam/io/proto",
     "beam/test-utils",
     "beam/harness",
     "beam/runners/portable",
@@ -89,6 +90,7 @@ semicolon_if_nothing_returned = "warn"
 [workspace.dependencies]
 prost = "0.14"
 prost-types = "0.14"
+prost-reflect = "0.16"
 tonic = { version = "0.14", features = ["tls-native-roots"] }
 tonic-prost = "0.14"
 tonic-prost-build = "0.14"
@@ -125,8 +127,10 @@ rust_decimal = { version = "1", default-features = false, features = ["std"] }
 arrow-array = { version = "58.4.1", default-features = false }
 arrow-buffer = { version = "58.4.1", default-features = false }
 arrow-schema = { version = "58.4.1", default-features = false }
+arrow-cast = { version = "58.4.1", default-features = false }
 arrow-ipc = { version = "58.4.1", default-features = false, features = ["lz4", "zstd"] }
 arrow-avro = { version = "58.4.1", default-features = false, features = ["deflate", "snappy", "zstd"] }
+apache-avro = { version = "0.21.0", default-features = false }
 proptest = "1"
 
 # Internal workspace crates
@@ -139,6 +143,7 @@ beam_io_file = { package = "apache-beam-io-file", path = "beam/io/file", version
 beam_gcp_core = { package = "apache-beam-gcp-core", path = "beam/io/gcp/core", version = "2.79.0-SNAPSHOT" }
 beam_io_arrow = { package = "apache-beam-io-arrow", path = "beam/io/arrow", version = "2.79.0-SNAPSHOT" }
 beam_io_avro = { package = "apache-beam-io-avro", path = "beam/io/avro", version = "2.79.0-SNAPSHOT" }
+beam_io_proto = { package = "apache-beam-io-proto", path = "beam/io/proto", version = "2.79.0-SNAPSHOT" }
 beam_runner_portable = { package = "apache-beam-runner-portable", path = "beam/runners/portable", version = "2.79.0-SNAPSHOT" }
 beam_runner_prism = { package = "apache-beam-runner-prism", path = "beam/runners/prism", version = "2.79.0-SNAPSHOT" }
 beam_testing = { package = "apache-beam-testing", path = "beam/testing", version = "2.79.0-SNAPSHOT" }
