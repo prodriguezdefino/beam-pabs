@@ -21,7 +21,9 @@
 mod common;
 
 mod chain_internals_test;
+mod encoded_batch_test;
 mod nullable_framing_test;
+mod partial_element_test;
 mod row_framing_test;
 mod sink_framing_test;
 mod typed_fusion_test;
