@@ -89,5 +89,9 @@ harness = false
 name = "async_rpc"
 harness = false
 
+[[bench]]
+name = "combine"
+harness = false
+
 [lints]
 workspace = true
