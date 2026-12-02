@@ -17,5 +17,10 @@
  * under the License.
  */
 
+#[path = "../common/bundle.rs"]
+mod common;
+
+mod bundle_finalization_test;
 mod handler_lookup_test;
+mod processor_cache_test;
 mod to_string_test;
