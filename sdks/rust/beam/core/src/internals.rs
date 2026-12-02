@@ -53,6 +53,7 @@ pub use crate::pipeline::graph::PipelineInner;
 pub use crate::pipeline::graph::collect_input_components;
 #[doc(hidden)]
 pub use crate::schema::logical::minimal_twos_complement;
+pub use crate::transforms::co_group_by_key::RawUnionValue;
 pub use crate::transforms::combine::combine_internals::Table as CombineTable;
 pub use crate::transforms::combine::registered::{
     CombineStage, UnknownCombineStage, registered_combine_handler,

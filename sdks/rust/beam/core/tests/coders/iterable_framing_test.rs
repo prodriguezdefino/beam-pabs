@@ -35,7 +35,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use beam_core::coders::{
     BeamIterable, BytesCoder, Coder, CoderError, Context, DecodeContext, DefaultCoder,
     IterableCoder, URN_ITERABLE, URN_VARINT, VarIntCoder, decode_iterable_with_state,
-    skip_coder_value,
 };
 use beam_model::pipeline as proto;
 
@@ -43,6 +42,31 @@ use super::common::{
     EmptyElem, EmptyElemCoder, chunked_prefix, counting_reader, fn_reader, format_message,
     scripted, state_backed_iterable, state_stream_message, varints, with_reader,
 };
+
+/// Skips with [`skip_coder_value`] and with a compiled [`SkipPlan`], and checks that both end
+/// at the same position with the same result. Returns the [`skip_coder_value`] result.
+fn skip_coder_value(
+    cursor: &mut &[u8],
+    coder_id: &str,
+    coders: &HashMap<String, beam_model::pipeline::Coder>,
+    nested: bool,
+) -> Result<(), std::io::Error> {
+    let mut planned = *cursor;
+    let plan_result = beam_core::coders::SkipPlan::new(coder_id, coders).skip(&mut planned, nested);
+    let result = beam_core::coders::skip_coder_value(cursor, coder_id, coders, nested);
+    match (&result, &plan_result) {
+        (Ok(()), Ok(())) => assert_eq!(cursor.len(), planned.len(), "{coder_id}"),
+        (Err(a), Err(b)) => {
+            assert_eq!(
+                (a.kind(), a.to_string()),
+                (b.kind(), b.to_string()),
+                "{coder_id}"
+            );
+        }
+        _ => panic!("{coder_id}: skip_coder_value {result:?}, SkipPlan {plan_result:?}"),
+    }
+    result
+}
 
 /// Builds the inline chunked encoding: `-1`, then `(chunk header, elements)` pairs, then a
 /// `0` header.
