@@ -38,10 +38,11 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+beam_fluent = { workspace = true }
 beam_model = { workspace = true }
+beam_test_utils = { workspace = true }
+beam_testing = { workspace = true }
 prost = { workspace = true }
-tokio-stream = { workspace = true }
-tonic = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [lints]
