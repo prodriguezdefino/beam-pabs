@@ -22,6 +22,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::support;
+
 use beam_core::coders::{
     BeamIterable, CoderError, DefaultCoder, PageStream, StateStreamReader, VarIntCoder,
     WindowedHeader,
@@ -35,6 +37,7 @@ use beam_core::schema::{FieldType, FieldValue};
 use beam_core::transforms::{
     CoGroupByKey, FullOuterJoin, InnerJoin, KeyedPCollectionTuple, LeftJoin, RightJoin, TupleTag,
 };
+use beam_testing::{TestPipeline, passert};
 
 const STATE_TOKEN: &[u8] = b"join-state-token";
 
@@ -394,29 +397,31 @@ fn join_expands_directly_without_cogbk_result_stage() {
     let joined = left.apply("Join", InnerJoin::new(&right));
 
     let proto = p.to_proto();
-    let transforms = &proto.components.as_ref().expect("components").transforms;
-    let transform = |name: &str| {
-        transforms
-            .values()
-            .find(|t| t.unique_name == name)
-            .unwrap_or_else(|| panic!("missing transform {name}"))
-    };
-    let urn = |name: &str| transform(name).spec.as_ref().expect("spec").urn.as_str();
-    assert_eq!(urn("Join/TagLeft"), URN_PAR_DO);
-    assert_eq!(urn("Join/TagRight"), URN_PAR_DO);
-    assert_eq!(urn("Join/Flatten"), URN_FLATTEN);
-    assert_eq!(urn("Join/GroupByKey"), URN_GROUP_BY_KEY);
-    let join_node = transform("Join/Join");
-    assert_eq!(urn("Join/Join"), URN_PAR_DO);
-    let gbk_out = transform("Join/GroupByKey")
-        .outputs
-        .values()
-        .next()
-        .expect("gbk output");
-    assert!(join_node.inputs.values().any(|id| id == gbk_out));
     assert_eq!(
-        join_node.outputs.values().next().map(String::as_str),
-        Some(joined.id())
+        support::graph::urn(support::graph::transform(&proto, "Join/TagLeft")),
+        URN_PAR_DO
+    );
+    assert_eq!(
+        support::graph::urn(support::graph::transform(&proto, "Join/TagRight")),
+        URN_PAR_DO
+    );
+    assert_eq!(
+        support::graph::urn(support::graph::transform(&proto, "Join/Flatten")),
+        URN_FLATTEN
+    );
+    assert_eq!(
+        support::graph::urn(support::graph::transform(&proto, "Join/GroupByKey")),
+        URN_GROUP_BY_KEY
+    );
+    let join_node = support::graph::transform(&proto, "Join/Join");
+    assert_eq!(support::graph::urn(join_node), URN_PAR_DO);
+    assert_eq!(
+        support::graph::input_producer_names(&proto, "Join/Join"),
+        ["Join/GroupByKey"]
+    );
+    assert_eq!(
+        support::graph::single_output(&proto, "Join/Join"),
+        joined.id()
     );
 }
 
@@ -651,8 +656,8 @@ fn streaming_join_propagates_decode_and_state_errors() {
     assert!(err.contains("page dropped"), "{err}");
 }
 
-#[test]
-fn join_preserves_dynamic_row_schemas_in_streaming() {
+#[tokio::test]
+async fn join_preserves_dynamic_row_schemas_in_memory_and_streaming() {
     let schema = Arc::new(Schema::builder().field("name", FieldType::string()).build());
     let row = |name: &str| {
         Row::new(
@@ -661,6 +666,25 @@ fn join_preserves_dynamic_row_schemas_in_streaming() {
         )
         .expect("row matches schema")
     };
+
+    // End-to-end in-memory Prism test with dynamic Row values on the left side.
+    let p = TestPipeline::new();
+    let users = p.apply(
+        "Users",
+        Create::new(vec![(1i64, row("Alice")), (2i64, row("Bob"))]),
+    );
+    let orders = p.apply("Orders", Create::new(vec![(1i64, 100i64), (1i64, 200i64)]));
+    let joined = users.apply("Join", InnerJoin::new(&orders)).apply(
+        "Names",
+        Map::new(|(k, (u, amt)): (i64, (Row, i64))| {
+            (k, u.get_string("name").unwrap().unwrap().to_string(), amt)
+        }),
+    );
+    passert::that("AssertJoined", &joined).contains_in_any_order([
+        (1i64, "Alice".to_string(), 100i64),
+        (1i64, "Alice".to_string(), 200i64),
+    ]);
+    p.run().await.expect("pipeline and assertions");
 
     // State-backed streaming join with dynamic Row on left and overflowing right side.
     let p2 = Pipeline::new();
