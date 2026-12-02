@@ -24,13 +24,20 @@
 //! display data of pipeline options.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
-use beam_core::pipeline::Pipeline;
+use beam_core::pipeline::{Pipeline, ResourceHints};
 use beam_core::prelude::*;
 use beam_core::transforms::display_data::{
     DisplayDataBuilder, DisplayDataItem, DisplayDataValue, URN_DISPLAY_DATA_LABELLED,
 };
-use beam_core::transforms::{Filter, FlatMap, Inspect, Map};
+use beam_core::transforms::{
+    BatchElements, BroadcastInnerJoin, BroadcastLeftJoin, CoGbkResult, CoGroupByKey, Filter,
+    FlatMap, FullOuterJoin, InnerJoin, Inspect, KeyedPCollectionTuple, LeftJoin, Map, Partition,
+    PeriodicImpulse, Reshuffle, RightJoin, TryMap, TryPTransform, TupleTag, WithResourceHints,
+    WithResourceHintsExt, expand_as,
+};
+use beam_core::values::{PBegin, PCollectionList};
 use beam_model::pipeline as proto;
 
 #[test]
@@ -180,12 +187,18 @@ fn display_data_for(components: &proto::Components, unique_name: &str) -> HashMa
             panic!("no transform named '{unique_name}'; pipeline has {present:?}")
         });
 
-    transform
-        .display_data
-        .iter()
-        .map(|d| DisplayDataItem::from_proto(d).expect("display data must decode"))
-        .map(|item| (item.key, item.value.to_string()))
-        .collect()
+    let mut items = HashMap::new();
+    for raw in &transform.display_data {
+        let item = DisplayDataItem::from_proto(raw).expect("display data must decode");
+        assert!(
+            items
+                .insert(item.key.clone(), item.value.to_string())
+                .is_none(),
+            "duplicate display data key '{}' on '{unique_name}'",
+            item.key
+        );
+    }
+    items
 }
 
 /// Transforms expanding to a `ParDo` must attach display data directly to the `ParDo` node.
@@ -223,6 +236,92 @@ fn test_par_do_transforms_attach_display_data_to_their_proto_node() {
 }
 
 #[test]
+fn test_composite_and_wrapper_transforms_record_display_data() {
+    let p = Pipeline::new();
+    let left = p.apply("Left", Create::new(vec![("a".to_string(), 1i64)]));
+    let right = p.apply("Right", Create::new(vec![("a".to_string(), 2i64)]));
+
+    let _ = KeyedPCollectionTuple::of(&TupleTag::new("left"), &left)
+        .and(&TupleTag::new("right"), &right)
+        .apply("CoGbk", CoGroupByKey::new());
+    let _ = left.apply("Inner", InnerJoin::new(&right));
+    let _ = left.apply("LeftOuter", LeftJoin::new(&right));
+    let _ = left.apply("RightOuter", RightJoin::new(&right));
+    let _ = left.apply("FullOuter", FullOuterJoin::new(&right));
+    let _ = left.apply("BcastInner", BroadcastInnerJoin::new(&right));
+    let _ = left.apply("BcastLeft", BroadcastLeftJoin::new(&right));
+
+    let numbers = p.apply("Numbers", Create::new(vec![1i64, 2, 3]));
+    let _ = numbers.apply("Parts", Partition::new(3, |x: &i64| (*x as usize) % 3));
+    let _ = numbers.apply(
+        "Batched",
+        BatchElements::new(2, 5).with_max_batch_duration(Duration::from_secs(1)),
+    );
+    let _ = p.apply(
+        "Ticks",
+        PeriodicImpulse::new(Duration::from_millis(500))
+            .with_max_read_time(Duration::from_secs(2))
+            .with_limit(4),
+    );
+    let _ = numbers.apply("Shuffled", Reshuffle::new().with_num_buckets(7));
+
+    let components = p.to_proto().components.expect("components present");
+    for (unique_name, kind) in [
+        ("CoGbk", "CoGroupByKey"),
+        ("Inner", "InnerJoin"),
+        ("LeftOuter", "LeftJoin"),
+        ("RightOuter", "RightJoin"),
+        ("FullOuter", "FullOuterJoin"),
+        ("BcastInner", "BroadcastInnerJoin"),
+        ("BcastLeft", "BroadcastLeftJoin"),
+    ] {
+        let items = display_data_for(&components, unique_name);
+        assert_eq!(items.get("transform").map(String::as_str), Some(kind));
+    }
+
+    let parts = display_data_for(&components, "Parts");
+    assert_eq!(
+        parts.get("transform").map(String::as_str),
+        Some("Partition")
+    );
+    assert_eq!(parts.get("num_partitions").map(String::as_str), Some("3"));
+    assert!(!parts.contains_key("num_outputs"));
+    assert!(!parts.contains_key("output_tag_0"));
+
+    let batched = display_data_for(&components, "Batched");
+    assert_eq!(
+        batched.get("transform").map(String::as_str),
+        Some("BatchElements")
+    );
+    assert_eq!(batched.get("min_batch_size").map(String::as_str), Some("2"));
+    assert_eq!(batched.get("max_batch_size").map(String::as_str), Some("5"));
+    assert_eq!(
+        batched.get("max_batch_duration").map(String::as_str),
+        Some("1s")
+    );
+
+    let ticks = display_data_for(&components, "Ticks");
+    assert_eq!(
+        ticks.get("transform").map(String::as_str),
+        Some("PeriodicImpulse")
+    );
+    assert_eq!(ticks.get("interval_ms").map(String::as_str), Some("500"));
+    assert_eq!(
+        ticks.get("max_read_time_ms").map(String::as_str),
+        Some("2000")
+    );
+    assert_eq!(ticks.get("limit").map(String::as_str), Some("4"));
+    assert!(!ticks.contains_key("start"));
+
+    let shuffled = display_data_for(&components, "Shuffled");
+    assert_eq!(
+        shuffled.get("transform").map(String::as_str),
+        Some("Reshuffle")
+    );
+    assert_eq!(shuffled.get("num_buckets").map(String::as_str), Some("7"));
+}
+
+#[test]
 fn test_display_data_typed_json_serialization() {
     let int_item = DisplayDataItem::integer("num_workers", "beam:option:worker:v1", 4);
     let int_json = serde_json::to_value(&int_item).expect("Serialize to JSON");
@@ -249,4 +348,274 @@ fn test_display_data_typed_json_serialization() {
         serde_json::from_value(int_json).expect("Deserialize int item");
     assert_eq!(roundtripped_int.value, DisplayDataValue::Integer(4));
     assert_eq!(roundtripped_int.item_type(), "INTEGER");
+}
+
+struct FallibleTransform {
+    factor: i64,
+}
+
+impl TryPTransform<PCollection<i64>> for FallibleTransform {
+    type Output = PCollection<i64>;
+    type Error = &'static str;
+
+    fn populate_display_data(&self, builder: &mut DisplayDataBuilder) {
+        builder.add_integer("factor", self.factor);
+    }
+
+    fn try_expand(self, input: &PCollection<i64>) -> Result<PCollection<i64>, Self::Error> {
+        let factor = self.factor;
+        Ok(input.apply("Scale", Map::new(move |x: i64| x * factor)))
+    }
+}
+
+struct InheritingWrapper {
+    multiplier: i64,
+}
+
+impl PTransform<PCollection<i64>> for InheritingWrapper {
+    type Output = PCollection<i64>;
+
+    fn expand(self, input: &PCollection<i64>) -> PCollection<i64> {
+        expand_as(
+            input,
+            CustomTransformWithDisplayData {
+                multiplier: self.multiplier,
+            },
+        )
+    }
+}
+
+struct OverridingWrapper {
+    multiplier: i64,
+}
+
+impl PTransform<PCollection<i64>> for OverridingWrapper {
+    type Output = PCollection<i64>;
+
+    fn populate_display_data(&self, builder: &mut DisplayDataBuilder) {
+        builder.add_text("wrapper", "custom");
+    }
+
+    fn expand(self, input: &PCollection<i64>) -> PCollection<i64> {
+        expand_as(
+            input,
+            CustomTransformWithDisplayData {
+                multiplier: self.multiplier,
+            },
+        )
+    }
+}
+
+struct NestedInheritingWrapper {
+    multiplier: i64,
+}
+
+impl PTransform<PCollection<i64>> for NestedInheritingWrapper {
+    type Output = PCollection<i64>;
+
+    fn expand(self, input: &PCollection<i64>) -> PCollection<i64> {
+        expand_as(
+            input,
+            InheritingWrapper {
+                multiplier: self.multiplier,
+            },
+        )
+    }
+}
+
+struct FallibleRootTransform {
+    seed: i64,
+}
+
+impl TryPTransform<PBegin> for FallibleRootTransform {
+    type Output = PCollection<i64>;
+    type Error = &'static str;
+
+    fn populate_display_data(&self, builder: &mut DisplayDataBuilder) {
+        builder.add_integer("seed", self.seed);
+    }
+
+    fn try_expand(self, input: &PBegin) -> Result<PCollection<i64>, Self::Error> {
+        Ok(input.apply("Create", Create::new(vec![self.seed])))
+    }
+}
+
+struct FallibleListTransform {
+    label: &'static str,
+}
+
+impl TryPTransform<PCollectionList<i64>> for FallibleListTransform {
+    type Output = PCollection<i64>;
+    type Error = &'static str;
+
+    fn populate_display_data(&self, builder: &mut DisplayDataBuilder) {
+        builder.add_text("list_label", self.label);
+    }
+
+    fn try_expand(self, input: &PCollectionList<i64>) -> Result<PCollection<i64>, Self::Error> {
+        Ok(input.apply("Flatten", Flatten::new()))
+    }
+}
+
+struct FallibleTupleTransform {
+    label: &'static str,
+}
+
+impl TryPTransform<KeyedPCollectionTuple<String>> for FallibleTupleTransform {
+    type Output = PCollection<(String, CoGbkResult)>;
+    type Error = &'static str;
+
+    fn populate_display_data(&self, builder: &mut DisplayDataBuilder) {
+        builder.add_text("tuple_label", self.label);
+    }
+
+    fn try_expand(
+        self,
+        input: &KeyedPCollectionTuple<String>,
+    ) -> Result<Self::Output, Self::Error> {
+        Ok(input.apply("CoGbk", CoGroupByKey::new()))
+    }
+}
+
+#[test]
+fn test_try_apply_resource_hints_and_expand_as_display_data() {
+    let p = Pipeline::new();
+    let col = p
+        .try_apply("FallibleRoot", FallibleRootTransform { seed: 42 })
+        .expect("fallible root expands");
+    let _ = col
+        .try_apply("Fallible", FallibleTransform { factor: 5 })
+        .expect("fallible transform expands");
+    let hints = ResourceHints::new()
+        .with_min_ram("4GB")
+        .expect("valid min_ram");
+    let _ = col
+        .try_apply(
+            "HintedFallible",
+            WithResourceHints::new(FallibleTransform { factor: 6 }, hints.clone()),
+        )
+        .expect("hinted fallible transform expands");
+    let _ = col.apply(
+        "Hinted",
+        CustomTransformWithDisplayData { multiplier: 7 }.with_resource_hints(hints.clone()),
+    );
+    let _ = col.apply(
+        "HintedInheriting",
+        InheritingWrapper { multiplier: 8 }.with_resource_hints(hints.clone()),
+    );
+    let _ = col.apply("Inherited", InheritingWrapper { multiplier: 3 });
+    let _ = col.apply("NestedInherited", NestedInheritingWrapper { multiplier: 4 });
+    let _ = col.apply("Overridden", OverridingWrapper { multiplier: 9 });
+    let _ = col.apply(
+        "TryMapped",
+        TryMap::new(|x: &i64| -> Result<i64, &'static str> { Ok(*x) }),
+    );
+    let _ = col.apply(
+        "HintedTryMapped",
+        TryMap::new(|x: &i64| -> Result<i64, &'static str> { Ok(*x) })
+            .with_resource_hints(hints.clone()),
+    );
+    let _ = col.apply(
+        "HintedParts",
+        Partition::new(2, |x: &i64| (*x as usize) % 2).with_resource_hints(hints),
+    );
+    let _ = PCollectionList::of(col.clone())
+        .try_apply("FallibleList", FallibleListTransform { label: "l" })
+        .expect("fallible list expands");
+    let keyed = col.apply("Key", Map::new(|x: i64| ("k".to_string(), x)));
+    let _ = KeyedPCollectionTuple::of(&TupleTag::new("v"), &keyed)
+        .try_apply("FallibleTuple", FallibleTupleTransform { label: "t" })
+        .expect("fallible tuple expands");
+
+    let components = p.to_proto().components.expect("components present");
+    assert_eq!(
+        display_data_for(&components, "FallibleRoot")
+            .get("seed")
+            .map(String::as_str),
+        Some("42")
+    );
+    assert_eq!(
+        display_data_for(&components, "Fallible")
+            .get("factor")
+            .map(String::as_str),
+        Some("5")
+    );
+    assert_eq!(
+        display_data_for(&components, "HintedFallible")
+            .get("factor")
+            .map(String::as_str),
+        Some("6")
+    );
+    assert_eq!(
+        display_data_for(&components, "Hinted")
+            .get("multiplier")
+            .map(String::as_str),
+        Some("7")
+    );
+    assert_eq!(
+        display_data_for(&components, "HintedInheriting")
+            .get("multiplier")
+            .map(String::as_str),
+        Some("8")
+    );
+    assert_eq!(
+        display_data_for(&components, "Inherited")
+            .get("multiplier")
+            .map(String::as_str),
+        Some("3")
+    );
+    assert_eq!(
+        display_data_for(&components, "NestedInherited")
+            .get("multiplier")
+            .map(String::as_str),
+        Some("4")
+    );
+    let overridden = display_data_for(&components, "Overridden");
+    assert_eq!(
+        overridden.get("wrapper").map(String::as_str),
+        Some("custom")
+    );
+    assert!(!overridden.contains_key("multiplier"));
+
+    for name in ["TryMapped", "HintedTryMapped"] {
+        let try_mapped = display_data_for(&components, name);
+        assert_eq!(
+            try_mapped.get("transform").map(String::as_str),
+            Some("TryMap")
+        );
+        assert_eq!(try_mapped.get("num_outputs").map(String::as_str), Some("2"));
+        assert_eq!(
+            try_mapped.get("output_tag_0").map(String::as_str),
+            Some("errors")
+        );
+        assert_eq!(
+            try_mapped.get("output_tag_1").map(String::as_str),
+            Some("output")
+        );
+    }
+
+    let hinted_parts = display_data_for(&components, "HintedParts");
+    assert_eq!(
+        hinted_parts.get("transform").map(String::as_str),
+        Some("Partition")
+    );
+    assert_eq!(
+        hinted_parts.get("num_partitions").map(String::as_str),
+        Some("2")
+    );
+    assert!(!hinted_parts.contains_key("num_outputs"));
+    assert!(!hinted_parts.contains_key("output_tag_0"));
+
+    assert_eq!(
+        display_data_for(&components, "FallibleList")
+            .get("list_label")
+            .map(String::as_str),
+        Some("l")
+    );
+    assert_eq!(
+        display_data_for(&components, "FallibleTuple")
+            .get("tuple_label")
+            .map(String::as_str),
+        Some("t")
+    );
 }
