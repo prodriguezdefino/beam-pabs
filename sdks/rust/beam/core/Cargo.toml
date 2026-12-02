@@ -44,14 +44,18 @@ prost-types = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true }
 foldhash = { workspace = true }
+sync_wrapper = { workspace = true }
+moka = { workspace = true, optional = true }
 
 [features]
 # Opt-in, mirroring `serde`'s `derive` feature.
 derive = ["dep:beam_derive"]
+# Worker-side destination metadata cache for routed table writes.
+destination-cache = ["dep:moka"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }
-beam_core = { package = "apache-beam-core", path = ".", features = ["derive"] }
+beam_core = { package = "apache-beam-core", path = ".", features = ["derive", "destination-cache"] }
 beam_model = { workspace = true }
 proptest = { workspace = true }
 serde = { workspace = true }
