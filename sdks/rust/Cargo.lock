@@ -95,6 +95,7 @@ dependencies = [
  "apache-beam-fluent",
  "apache-beam-harness",
  "apache-beam-io-file",
+ "apache-beam-io-json",
  "apache-beam-model",
  "apache-beam-runner-portable",
  "apache-beam-runner-prism",
@@ -212,6 +213,16 @@ dependencies = [
  "tokio",
  "tracing",
  "zstd",
+]
+
+[[package]]
+name = "apache-beam-io-json"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam-core",
+ "base64",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
