@@ -148,6 +148,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "apache-beam-benchmark-bigquery"
+version = "2.80.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "apache-beam-benchmark-io",
+ "clap",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "apache-beam-benchmark-bigtable"
 version = "2.80.0-SNAPSHOT"
 dependencies = [
@@ -373,6 +384,7 @@ dependencies = [
  "bytes",
  "chrono",
  "clap",
+ "criterion",
  "futures",
  "google-cloud-auth",
  "google-cloud-bigquery",
@@ -562,6 +574,9 @@ dependencies = [
  "apache-beam-model",
  "apache-beam-runner-prism",
  "clap",
+ "google-cloud-bigquery",
+ "google-cloud-bigquery-v2",
+ "google-cloud-gax",
  "inventory",
  "prost",
  "rust_decimal",
