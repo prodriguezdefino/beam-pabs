@@ -32,6 +32,7 @@ use beam::retry::{Backoff, RetryWaits, with_retry_waits};
 use iceberg::TableIdent;
 use iceberg::table::Table;
 
+use crate::METRICS;
 
 pub use file_io::{TOKEN_EXPIRES_AT, TableFileIo, file_io};
 pub use rest::{
@@ -195,6 +196,17 @@ pub(crate) async fn load_table_with_waits(
         catalog.load_table(ident)
     })
     .await
+}
+
+/// Loads `ident` with retries and records retry and throttling wait metrics.
+pub(crate) async fn load_table_with_retry(
+    catalog: &dyn iceberg::Catalog,
+    ident: &TableIdent,
+) -> iceberg::Result<Table> {
+    let waits = RetryWaits::default();
+    let result = load_table_with_waits(catalog, ident, &waits).await;
+    waits.record(METRICS);
+    result
 }
 
 /// The identifier of `table`: `namespace.name`, or `a.b.name` for a nested namespace.

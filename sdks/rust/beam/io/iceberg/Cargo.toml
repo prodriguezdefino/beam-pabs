@@ -66,5 +66,9 @@ http = { workspace = true, optional = true }
 
 [dev-dependencies]
 beam_test_utils = { workspace = true }
-serde_json = { workspace = true }
+criterion = { workspace = true }
 tempfile = { workspace = true }
+
+[[bench]]
+name = "read"
+harness = false
