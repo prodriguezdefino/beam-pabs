@@ -37,6 +37,10 @@ use crate::dofns::{
 };
 use crate::{Expectation, RunnerKind};
 
+mod views;
+
+pub use views::*;
+
 /// Validates the singleton, iterable and multimap views, each read by the main input.
 pub fn build_side_input_views(p: &TestPipeline) {
     let cart = p.apply(
