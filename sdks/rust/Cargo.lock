@@ -1244,6 +1244,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "bigquery_tornadoes"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "clap",
+ "serde",
+ "tokio",
+]
+
+[[package]]
+name = "bigtable_wordcount"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "clap",
+ "serde",
+ "tokio",
+ "wordcount",
+]
+
+[[package]]
 name = "bimap"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3481,6 +3502,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "iceberg_wordcount"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "clap",
+ "serde",
+ "tokio",
+ "tracing",
+ "wordcount",
+]
+
+[[package]]
 name = "icu_collections"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4378,6 +4411,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nyc_taxi"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "chrono",
+ "clap",
+ "serde",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "objc2"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4568,6 +4613,18 @@ dependencies = [
  "hmac-sha256",
  "lzma-rust2",
  "ureq",
+]
+
+[[package]]
+name = "ouroboros"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "clap",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
