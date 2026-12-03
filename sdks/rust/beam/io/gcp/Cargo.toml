@@ -30,7 +30,7 @@ test = false
 
 [features]
 # One feature per module: each enables only its own dependencies.
-default = ["gcs", "pubsub", "options", "secret-manager"]
+default = ["gcs", "bigquery", "pubsub", "options", "secret-manager"]
 options = ["dep:clap", "dep:inventory"]
 secret-manager = ["dep:google-cloud-secretmanager-v1", "dep:inventory"]
 gcs = [
@@ -42,6 +42,21 @@ gcs = [
     "dep:futures",
     "dep:bytes",
     "dep:inventory",
+]
+# BigQuery Storage Read API reads. They pull in arrow-rs and the BigQuery clients.
+bigquery = [
+    "options",
+    "beam_gcp_core/grpc",
+    "dep:google-cloud-gax",
+    "dep:google-cloud-gax-internal",
+    "dep:bytes",
+    "dep:google-cloud-bigquery",
+    "dep:google-cloud-bigquery-v2",
+    "dep:google-cloud-wkt",
+    "dep:uuid",
+    "dep:beam_io_arrow",
+    "dep:arrow-ipc",
+    "dep:chrono",
 ]
 pubsub = ["dep:beam_external"]
 
@@ -61,15 +76,43 @@ bytes = { workspace = true, optional = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }
+google-cloud-gax-internal = { workspace = true, optional = true }
+google-cloud-bigquery = { workspace = true, optional = true }
+google-cloud-bigquery-v2 = { workspace = true, optional = true }
+# The snapshot time of a read session.
+google-cloud-wkt = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+beam_io_arrow = { workspace = true, optional = true }
+# The Arrow IPC codecs of compressed Storage Read responses.
+arrow-ipc = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
 
 [dev-dependencies]
 beam_model = { workspace = true }
 beam_test_utils = { workspace = true }
+beam_io_arrow = { workspace = true }
+google-cloud-auth = { workspace = true }
+google-cloud-bigquery = { workspace = true }
+google-cloud-bigquery-v2 = { workspace = true }
+prost = { workspace = true }
+tonic = { workspace = true }
+tonic-prost = { workspace = true }
+tokio-stream = { workspace = true }
 
 [[test]]
 name = "gcs"
 path = "tests/gcs/main.rs"
 required-features = ["gcs"]
+
+[[test]]
+name = "bigquery"
+path = "tests/bigquery/main.rs"
+required-features = ["bigquery"]
+
+[[test]]
+name = "bigquery_service"
+path = "tests/bigquery_service/main.rs"
+required-features = ["bigquery"]
 
 [[test]]
 name = "pubsub"
