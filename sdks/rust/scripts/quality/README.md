@@ -19,14 +19,15 @@
 
 # Code-quality tooling for the Rust SDK
 
-Two kinds of measurement:
+Three kinds of measurement:
 
 - **Test quality**: how much each test adds. Use it to find redundant tests to merge or remove, and weak spots where tests run code without checking it. It combines two signals:
   1. **Per-test coverage overlap**: which production lines each test executes.
   2. **Mutation testing**: which tests fail when a tool changes the production code.
 - **Size and complexity**: a scorecard that compares the Rust, Go and Python SDKs by code size, cyclomatic complexity and test volume. Feature counts normalize the sizes (see [Complexity scorecard](#complexity-scorecard)).
+- **Unused dependencies**: `cargo-shear` (`shear` task) checks workspace `Cargo.toml` manifests for unused and misplaced dependencies.
 
-The Gradle tasks in [`RustQualityTasks.groovy`](../../../../buildSrc/src/main/groovy/org/apache/beam/gradle/rust/RustQualityTasks.groovy) are the entry points.
+Use the Gradle tasks in [`RustQualityTasks.groovy`](../../../../buildSrc/src/main/groovy/org/apache/beam/gradle/rust/workspace/RustQualityTasks.groovy). [docs/build.md](../../docs/build.md#code-quality) lists the commands.
 
 ## Where things run: collection in container; analysis on host
 
@@ -36,8 +37,9 @@ The Gradle tasks in [`RustQualityTasks.groovy`](../../../../buildSrc/src/main/gr
 | Mutation runs | `cargo mutants` through `run_mutants.sh` | **Only** in the `beam_rust_builder` container |
 | Overlap, kill matrix and candidates | `RustTestQualityReport.groovy` | On the host in Gradle |
 | Scorecard | `RustComplexityScorecard.groovy` (`scc`, `lizard` in container) | Collection in `beam_rust_builder`; report on the host in Gradle |
+| Unused dependencies | `cargo-shear` (`shear` task) | **Only** in the `beam_rust_builder` container |
 
-Collection needs a pinned toolchain, `llvm-tools`, `cargo-llvm-cov`, `cargo-nextest`, `cargo-mutants`, `mold`, GNU coreutils and a Linux Prism. The builder image ([`container/Dockerfile.builder`](../../container/Dockerfile.builder)) provides them and sets `BEAM_RUST_BUILDER=1`. `per_test_cov.sh` and `run_mutants.sh` check that marker (`builder_guard.sh`). Set `ALLOW_OUTSIDE_BUILDER=1` on a Linux host with the same tools.
+Collection needs a pinned toolchain, `llvm-tools`, `cargo-llvm-cov`, `cargo-nextest`, `cargo-mutants`, `cargo-shear`, `mold`, `jq`, `bc`, GNU coreutils and a Linux Prism. The builder image ([`container/Dockerfile.builder`](../../container/Dockerfile.builder)) provides them and sets `BEAM_RUST_BUILDER=1`. `per_test_cov.sh` and `run_mutants.sh` check that marker (`builder_guard.sh`). Set `ALLOW_OUTSIDE_BUILDER=1` on a Linux host with the same tools.
 
 ## Files
 
@@ -82,5 +84,5 @@ A test that kills **no** mutant is marked **review**, never a candidate.
 ./gradlew :sdks:rust:mutants -Ppkg=apache-beam-core -Pfiles='beam/core/src/coders/**'
 ./gradlew :sdks:rust:testQualityReport -Ppkg=apache-beam-core -PtestFileRegex='^(coder_|pane_info)'
 ./gradlew :sdks:rust:complexityScorecard
-./gradlew :sdks:rust:machete
+./gradlew :sdks:rust:shear
 ```

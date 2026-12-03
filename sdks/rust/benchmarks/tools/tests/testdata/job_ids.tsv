@@ -1,0 +1,5 @@
+# label	job_id	host	io	workload	kafka_cluster
+rust-kafka	2026-11-20_02_00_00-123	python	rust	kafka copy	bench-kafka
+
+  # a comment line
+java-bq	2026-11-20_02_00_00-456  # no optional fields
