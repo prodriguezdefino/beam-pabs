@@ -1,0 +1,52 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+//! The Apache Kafka I/O connector of the Apache Beam Rust SDK, on librdkafka.
+//!
+//! The connector reads and writes Kafka in the Rust worker. [`codec`] maps record values to
+//! elements and back.
+//!
+//! Pipelines use the crate as `beam::io::kafka` with the facade feature `kafka`. For a feature
+//! that the connector does not have, use the Kafka transforms of the Managed API
+//! (`beam::io::managed`, feature `managed`).
+//!
+//! The consumer and producer properties are librdkafka properties, not the properties of the
+//! Java Kafka client. For SASL, set `sasl.mechanism`, `sasl.username` and `sasl.password`:
+//! librdkafka has no `sasl.jaas.config`.
+
+use beam::destinations::failure_schema;
+use beam::schema::{FieldType, Schema};
+
+pub mod codec;
+
+/// The schema of the failure output of a read: the record value (empty for a record with no
+/// value) and the reason.
+pub fn read_failure_schema() -> Schema {
+    failure_schema(FieldType::bytes())
+}
+
+/// The schema of the failure output of a write whose encoder rejects elements as
+/// `failed_type`: the element and the reason.
+pub fn write_failure_schema(failed_type: FieldType) -> Schema {
+    failure_schema(failed_type)
+}
+
+/// Metric namespace of the Kafka connector.
+#[doc(hidden)]
+pub const METRICS: &str = "kafka";
