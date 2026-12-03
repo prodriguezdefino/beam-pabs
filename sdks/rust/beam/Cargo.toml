@@ -40,24 +40,40 @@ test = false
 # Default features include `prism`, and features are additive, so `dataflow` alone also
 # links Prism. Set `default-features = false` to build without Prism.
 [features]
-default = ["fluent", "io-file", "derive", "prism", "external", "managed"]
+default = ["fluent", "io-file", "derive", "prism"]
+# Opt-in `#[global_allocator]` for worker binaries. Do not enable this feature in
+# libraries. Enable it in pipeline binaries for multi-threaded allocation throughput:
+# a worker allocates and frees buffers per element from many threads at once.
 mimalloc = ["dep:mimalloc"]
 fluent = ["dep:beam_fluent"]
 io-file = ["dep:beam_io_file"]
+# Google Cloud: one feature per connector, each with only its own dependencies.
 gcp-gcs = ["dep:beam_io_gcp", "beam_io_gcp/gcs", "beam_io_gcp/options", "beam_io_gcp/secret-manager", "io-file"]
+# BigQuery Storage Read API reads and Storage Write API writes. They pull in arrow-rs
+# and the BigQuery clients.
 gcp-bigquery = ["dep:beam_io_gcp", "beam_io_gcp/bigquery", "beam_io_gcp/options", "beam_io_gcp/secret-manager", "beam_core/destination-cache"]
 gcp-bigtable = ["dep:beam_io_gcp", "beam_io_gcp/bigtable", "beam_io_gcp/options", "beam_io_gcp/secret-manager"]
 gcp-pubsub = ["dep:beam_io_gcp", "beam_io_gcp/pubsub", "beam_io_gcp/options", "beam_io_gcp/secret-manager", "external"]
+# The native Iceberg read and write, in `beam::io::iceberg`. Off by default: it pulls in the `iceberg`
+# crates.
 iceberg = ["dep:beam_io_iceberg", "beam_core/destination-cache"]
+# Managed I/O (Iceberg, Kafka, BigQuery, JDBC, Delta Lake) through the Java expansion
+# service. On by default because the crate is small.
 managed = ["dep:beam_io_managed", "external"]
+# Columnar formats with arrow-rs. Off by default: they pull in arrow and codec crates.
 arrow = ["dep:beam_io_arrow"]
 parquet = ["dep:beam_io_parquet", "arrow", "io-file"]
 avro = ["dep:beam_io_avro", "arrow", "io-file"]
 proto = ["dep:beam_io_proto"]
+# Beam schemas and rows to and from JSON. Off by default.
 json = ["dep:beam_io_json"]
+# The Kafka connector on librdkafka, in `beam::io::kafka`. Off by default: it builds
+# librdkafka and OpenSSL from source.
 kafka = ["dep:beam_io_kafka", "avro", "json", "proto"]
+# TFRecord files. Off by default.
 tfrecord = ["dep:beam_io_tfrecord", "io-file"]
 derive = ["beam_core/derive"]
+# Machine learning inference and hardware acceleration
 ml = ["dep:beam_ml"]
 ml-remote = ["ml", "beam_ml/remote"]
 ml-candle = ["ml", "beam_ml/candle"]
@@ -71,10 +87,13 @@ ml-onnx-coreml = ["ml", "beam_ml/onnx-coreml"]
 ml-onnx-download = ["ml-onnx", "beam_ml/onnx-download-binaries"]
 external = ["dep:beam_external"]
 expansion = ["dep:beam_expansion"]
+# The worker harness is a consequence of choosing a portable runner, not an
+# independent choice, so runners enable it rather than the user.
 harness = ["dep:beam_harness"]
 dataflow = ["dep:beam_runner_dataflow", "harness"]
 portable = ["dep:beam_runner_portable", "harness"]
 prism = ["dep:beam_runner_prism", "portable", "beam_testing?/prism"]
+# `passert` and `TestStream`, as `beam::testing`. Usually enabled for tests only.
 testing = ["dep:beam_testing"]
 
 [dependencies]

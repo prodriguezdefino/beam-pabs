@@ -53,9 +53,11 @@ members = [
     "benchmarks/nexmark",
     "benchmarks/watermark_latency",
     "benchmarks/io/support",
-    "benchmarks/io/bigquery/rust",
-    "benchmarks/io/bigtable/rust",
-    "benchmarks/io/kafka/rust",
+    "benchmarks/io/*/rust",
+]
+exclude = [
+    "examples/build",
+    "benchmarks/tools",
 ]
 
 [workspace.package]
@@ -113,6 +115,7 @@ semicolon_if_nothing_returned = "warn"
 [workspace.dependencies]
 prost = "0.14"
 prost-types = "0.14"
+# Descriptor pools and dynamic messages of the PROTO format (apache-beam-io-proto).
 prost-reflect = "0.16"
 tonic = { version = "0.14", features = ["tls-native-roots"] }
 tonic-prost = "0.14"
@@ -131,6 +134,7 @@ google-cloud-bigquery = "0.18.0"
 google-cloud-bigquery-v2 = "1.0.0"
 google-cloud-wkt = "1.9.0"
 uuid = { version = "1", features = ["v4"] }
+# The gRPC transport of the Google Cloud clients. It has no stable API: keep the exact version.
 google-cloud-gax-internal = { version = "=0.7.21", default-features = false, features = ["_internal-grpc-client", "_internal-grpc-server-streaming"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 http = "1"
@@ -138,11 +142,13 @@ sha2 = "0.11"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
 once_cell = "1.21"
+# A bounded multi-consumer channel: the session pool of the ONNX model handler.
 crossbeam-channel = "0.5"
 candle-core = "0.11.0"
 candle-nn = "0.11.0"
 candle-transformers = "0.11.0"
 tokenizers = { version = "0.22.2", default-features = false, features = ["fancy-regex"] }
+# The ONNX Runtime binding is a prerelease with no stable API: keep the exact version.
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "ndarray", "load-dynamic"] }
 wiremock = "0.6"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
@@ -157,11 +163,12 @@ flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 snap = "1.1"
 zstd = { version = "0.14", default-features = false }
 regex = "1.13"
+# Masked CRC32C of TFRecord framing.
 crc32c = "0.6"
 foldhash = "0.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
-base64 = "0.22"
+base64 = "0.23"
 moka = { version = "0.12", default-features = false, features = ["sync"] }
 arc-swap = "1.7"
 serde-saphyr = "1"
@@ -180,12 +187,18 @@ arrow-cast = { version = "58.4.1", default-features = false }
 arrow-ipc = { version = "58.4.1", default-features = false, features = ["lz4", "zstd"] }
 parquet = { version = "58.4.1", default-features = false, features = ["arrow", "flate2-zlib-rs", "lz4", "snap", "zstd"] }
 arrow-avro = { version = "58.4.1", default-features = false, features = ["deflate", "snappy", "zstd"] }
+# Avro schema parser of the direct datum encoder (apache-beam-io-avro). iceberg uses the same version.
 apache-avro = { version = "0.21.0", default-features = false }
 iceberg = "0.11.0"
 iceberg-catalog-rest = "0.11.0"
+# The SQL `filter` of the Iceberg read.
 sqlparser = "0.55"
+# The trait objects of the `iceberg` storage API need `typetag`.
 typetag = "0.2"
+# The hash of the object storage layout of Iceberg tables.
 murmur3 = "0.5"
+# Static librdkafka, OpenSSL, zlib and zstd: the worker binary links only libc, libm and libgcc_s,
+# which the distroless runtime image has. See docs/rust-native-io-providers.md, Kafka dependencies.
 rdkafka = { version = "0.39", default-features = false, features = ["libz-static", "zstd", "ssl-vendored", "tokio"] }
 proptest = "1"
 
@@ -205,12 +218,14 @@ beam_runner_dataflow = { package = "apache-beam-runner-dataflow", path = "beam/r
 beam_ml = { package = "apache-beam-ml", path = "beam/ml", version = "2.79.0-SNAPSHOT" }
 beam_io_managed = { package = "apache-beam-io-managed", path = "beam/io/managed", version = "2.79.0-SNAPSHOT" }
 beam_io_iceberg = { package = "apache-beam-io-iceberg", path = "beam/io/iceberg", version = "2.79.0-SNAPSHOT" }
+beam_io_iceberg_expansion = { package = "apache-beam-io-iceberg-expansion-service", path = "beam/io/iceberg/expansion-service", version = "2.79.0-SNAPSHOT" }
 beam_io_arrow = { package = "apache-beam-io-arrow", path = "beam/io/arrow", version = "2.79.0-SNAPSHOT" }
 beam_io_parquet = { package = "apache-beam-io-parquet", path = "beam/io/parquet", version = "2.79.0-SNAPSHOT" }
 beam_io_avro = { package = "apache-beam-io-avro", path = "beam/io/avro", version = "2.79.0-SNAPSHOT" }
 beam_io_proto = { package = "apache-beam-io-proto", path = "beam/io/proto", version = "2.79.0-SNAPSHOT" }
 beam_io_json = { package = "apache-beam-io-json", path = "beam/io/json", version = "2.79.0-SNAPSHOT" }
 beam_io_kafka = { package = "apache-beam-io-kafka", path = "beam/io/kafka", version = "2.79.0-SNAPSHOT" }
+beam_io_kafka_expansion = { package = "apache-beam-io-kafka-expansion-service", path = "beam/io/kafka/expansion-service", version = "2.79.0-SNAPSHOT" }
 beam_io_tfrecord = { package = "apache-beam-io-tfrecord", path = "beam/io/tfrecord", version = "2.79.0-SNAPSHOT" }
 beam_runner_portable = { package = "apache-beam-runner-portable", path = "beam/runners/portable", version = "2.79.0-SNAPSHOT" }
 beam_runner_prism = { package = "apache-beam-runner-prism", path = "beam/runners/prism", version = "2.79.0-SNAPSHOT" }
@@ -219,6 +234,7 @@ beam_test_utils = { package = "apache-beam-test-utils", path = "beam/test-utils"
 beam_derive = { package = "apache-beam-derive", path = "beam/derive", version = "2.79.0-SNAPSHOT" }
 beam_benchmark_io = { package = "apache-beam-benchmark-io", path = "benchmarks/io/support", version = "2.79.0-SNAPSHOT" }
 
+# Keep file:line in panic backtraces without full DWARF debug info.
 [profile.dev]
 debug = "line-tables-only"
 
