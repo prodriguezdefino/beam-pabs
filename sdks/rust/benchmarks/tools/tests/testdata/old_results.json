@@ -1,0 +1,20 @@
+{
+  "task": "bigQueryBenchmark",
+  "created": "2026-11-20T10:30:00",
+  "config": {"description": "count on 4 workers", "runs": 1, "count_name": "elements", "counter": "rows",
+             "current": "rust", "io": {"pipeline": "python", "namespace": "e2e", "rows": "rows"},
+             "variants": {"rust": "reader rust"}},
+  "runs": [
+    {"round": 1, "variant": "rust", "job_id": "2026-11-20_02_00_00-123", "state": "DONE",
+     "start": "2026-11-20T10:00:00Z", "end": "2026-11-20T10:13:00Z", "platforms": ["Intel Ice Lake"],
+     "metrics": {"total_vcpu_s": 7680, "memory_gb_s": 30720, "counter_total": 660000, "peak_workers": 4,
+                 "processing_s": 600, "peak_sdk_memory_mib": 700, "used_vcpu_s": 1},
+     "steps": {}, "memory": {"sdk-0-0 (python)": 700, "sdk-1-0 (rust)": 450, "harness": 800},
+     "monitoring_missing": ["counter"], "warnings": []},
+    {"round": 1, "variant": "rust", "job_name": "io-bench-rust-r1-x", "error": "no job named io-bench-rust-r1-x",
+     "metrics": {}}
+  ],
+  "companions": [],
+  "medians": {},
+  "flags": ["Round 1 rust: autoscaled to 4 workers", "Round 1 rust: no Monitoring data for counter"]
+}
