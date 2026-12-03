@@ -111,6 +111,7 @@ google-cloud-auth = "1.16.0"
 google-cloud-gax = "1.14.0"
 google-cloud-storage = "1.18.0"
 google-cloud-secretmanager-v1 = "1.14.0"
+uuid = { version = "1", features = ["v4"] }
 google-cloud-gax-internal = { version = "=0.7.21", default-features = false, features = ["_internal-grpc-client", "_internal-grpc-server-streaming"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 http = "1"
@@ -152,6 +153,7 @@ arrow-avro = { version = "58.4.1", default-features = false, features = ["deflat
 iceberg = "0.11.0"
 iceberg-catalog-rest = "0.11.0"
 typetag = "0.2"
+murmur3 = "0.5"
 proptest = "1"
 
 # Internal workspace crates
