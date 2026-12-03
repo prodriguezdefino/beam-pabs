@@ -43,9 +43,11 @@ gcs = [
     "dep:bytes",
     "dep:inventory",
 ]
-# BigQuery Storage Read API reads. They pull in arrow-rs and the BigQuery clients.
+# BigQuery Storage Read API reads and Storage Write API writes. They pull in arrow-rs
+# and the BigQuery clients.
 bigquery = [
     "options",
+    "beam/destination-cache",
     "beam_gcp_core/grpc",
     "dep:google-cloud-gax",
     "dep:google-cloud-gax-internal",
@@ -55,7 +57,6 @@ bigquery = [
     "dep:google-cloud-wkt",
     "dep:uuid",
     "dep:beam_io_arrow",
-    "dep:arrow-ipc",
     "dep:chrono",
 ]
 pubsub = ["dep:beam_external"]
@@ -83,8 +84,6 @@ google-cloud-bigquery-v2 = { workspace = true, optional = true }
 google-cloud-wkt = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 beam_io_arrow = { workspace = true, optional = true }
-# The Arrow IPC codecs of compressed Storage Read responses.
-arrow-ipc = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 
 [dev-dependencies]
