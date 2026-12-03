@@ -20,9 +20,11 @@
 //! Suite execution driver and ASCII performance summary table.
 
 use beam::options::PipelineOptions;
+use beam::prelude::*;
 use futures::StreamExt;
 
 use super::NexmarkArgs;
+use super::bigquery::export_summary;
 use super::error::LauncherError;
 use super::perf::{NexmarkPerf, ProgressSnapshot};
 use super::run::{PendingRow, SuiteRun};
@@ -102,6 +104,7 @@ pub async fn run_nexmark(
     args: &NexmarkArgs,
     timing: &MonitorTiming,
 ) -> Result<Vec<QueryRunSummary>, LauncherError> {
+    let started_ms = Instant::now().as_millis();
     let configs = args.resolve_configs();
     let driver = !options.harness.is_worker();
     if driver {
@@ -133,9 +136,7 @@ pub async fn run_nexmark(
     // one more job, and before the process can exit.
     stopped.wait_all().await;
     if driver && args.export_summary_to_bigquery {
-        return Err(LauncherError::Unsupported(
-            "--export_summary_to_bigquery requires gcp-bigquery (Wave 4)",
-        ));
+        export_summary(options, args, &summaries, started_ms).await?;
     }
     Ok(summaries)
 }
