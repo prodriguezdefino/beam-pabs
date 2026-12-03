@@ -33,6 +33,8 @@ mod read {
 
 mod write {
     mod buffer;
+    mod buffered;
+    mod construction;
     mod encode;
     mod options;
     mod projection;

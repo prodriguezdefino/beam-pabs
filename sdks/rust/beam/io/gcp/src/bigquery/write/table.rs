@@ -29,6 +29,7 @@ use beam::retry::with_throttled_retries;
 use beam::schema::{BeamRow, Schema};
 use beam::transforms::{DoFn, ProcessContext};
 use beam_gcp_core::retry::status_name;
+use beam_io_arrow::schema_bytes;
 use bytes::Bytes;
 use google_cloud_bigquery_v2::client::TableService;
 use google_cloud_bigquery_v2::model::{
@@ -42,7 +43,7 @@ use google_cloud_gax::retry_policy::NeverRetry;
 use super::WriteOptions;
 use super::client::{CALL_RETRY, table_client, transient_decision};
 use super::disposition::{CreateDisposition, WriteDisposition};
-use super::encode::{Encoder, schema_bytes};
+use super::encode::Encoder;
 use super::projection::Selection;
 use crate::bigquery::METRICS;
 use crate::bigquery::schema::{table_arrow_schema, table_fields};
