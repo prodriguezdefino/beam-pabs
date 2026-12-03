@@ -32,6 +32,7 @@ members = [
     "beam/io/avro",
     "beam/io/json",
     "beam/io/iceberg",
+    "beam/io/iceberg/expansion-service",
     "beam/io/tfrecord",
     "beam/test-utils",
     "beam/harness",
@@ -152,6 +153,7 @@ parquet = { version = "58.4.1", default-features = false, features = ["arrow", "
 arrow-avro = { version = "58.4.1", default-features = false, features = ["deflate", "snappy", "zstd"] }
 iceberg = "0.11.0"
 iceberg-catalog-rest = "0.11.0"
+sqlparser = "0.55"
 typetag = "0.2"
 murmur3 = "0.5"
 proptest = "1"
