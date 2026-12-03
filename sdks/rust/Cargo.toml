@@ -40,6 +40,7 @@ members = [
     "beam/runners/portable",
     "beam/runners/prism",
     "beam/testing",
+    "examples/*",
 ]
 
 [workspace.package]
@@ -126,6 +127,7 @@ globset = "0.4"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 snap = "1.1"
 zstd = { version = "0.14", default-features = false }
+regex = "1.13"
 crc32c = "0.6"
 foldhash = "0.2"
 serde = { version = "1.0", features = ["derive"] }
