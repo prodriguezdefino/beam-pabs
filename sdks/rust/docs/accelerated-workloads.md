@@ -78,10 +78,12 @@ PCollection<PredictionResult<In, Out>>
 | `finish_batch(&self, Buffer) -> Result<B>` | Converts the buffer into the batch type `B`. |
 | `explode(&self, B) -> Result<Vec<E>>` | Splits a batch `B` back into `Vec<E>`. |
 
-The SDK provides two converters:
+The SDK provides four batch converters:
 
 - [`VecBatchConverter<E>`](../beam/core/src/transforms/dofn/batch.rs): collects elements into a `Vec<E>`. `BatchElements::new(min, max)` uses this converter.
 - [`ArrowBeamRowBatchConverter<T>`](../beam/io/arrow/src/batch.rs) (`arrow` feature): converts `#[derive(BeamRow)]` structs into an [`ArrowRecordBatch`](../beam/io/arrow/src/batch.rs), and explodes it back into `Vec<T>`. `ArrowRecordBatch` wraps `arrow::record_batch::RecordBatch` and has a Beam coder.
+- [`ArrowRowBatchConverter`](../beam/io/arrow/src/batch.rs) (`arrow` feature): converts dynamic `Row` values with a known `Schema` into an `ArrowRecordBatch` and back.
+- [`KeyedBatchConverter<K, E, C>`](../beam/ml/src/handler.rs) (`ml` feature): pairs keys with batches produced by an inner converter for `KeyedModelHandler`.
 
 > [!IMPORTANT]
 > Do not use `ArrowRecordBatch` as a long-lived `PCollection` element type across shuffles or windowing transforms. Build it inside `BatchElements` or a `BatchedDoFn` for vectorized kernels, then unroll it back into typed elements.
@@ -92,7 +94,7 @@ A [`BatchedDoFn`](../beam/core/src/transforms/dofn/batch.rs) processes a full ba
 
 ```rust
 use arrow::array::Int32Array;
-use beam::io::arrow::batch::{ArrowBeamRowBatchConverter, ArrowRecordBatch};
+use beam::io::arrow::{ArrowBeamRowBatchConverter, ArrowRecordBatch};
 use beam::prelude::*;
 use beam::transforms::{BatchConverter, BatchedDoFn};
 
@@ -163,8 +165,8 @@ Calling `.with_failures()` converts `RunInference` into [`RunInferenceWithFailur
 
 ```rust
 let result = inputs.apply("Predict", RunInference::new(handler).with_failures());
-result.output.apply(/* downstream transform */);
-result.failures.apply(/* dead-letter sink */);
+result.output.apply("Downstream", downstream_transform);
+result.failures.apply("WriteDlq", dead_letter_sink);
 ```
 
 ### The `ModelHandler` Trait and `KeyedModelHandler`
@@ -185,6 +187,13 @@ pub trait ModelHandler<In: DefaultCoder, Out: DefaultCoder>: Clone + Send + Sync
         model: &Self::Model,
         inference_args: Option<&InferenceArgs>,
     ) -> beam::Result<Vec<Out>>;
+
+    fn run_inference_per_element(
+        &self,
+        batch: &Self::Batch,
+        model: &Self::Model,
+        inference_args: Option<&InferenceArgs>,
+    ) -> beam::Result<Vec<beam::Result<Out>>> { /* calls run_inference by default */ }
 
     fn get_batch_converter(&self) -> Self::Converter;
     fn get_batch_bounds(&self) -> BatchBounds { BatchBounds::default() }
@@ -211,13 +220,13 @@ The built-in handlers give a default id: the model path for `OnnxModelHandler`, 
 - `get_or_load(key, loader)` reads the map, and adds a slot for a new key. The slot is a `once_cell::sync::OnceCell`: concurrent calls for the same key run `loader()` once, and a load never blocks other keys. A failed load is not cached, so the next call loads again. If the slot holds a model of another type, it returns an error.
 - `update_model(key, new_model)` replaces the model of `key`. Threads that hold the previous `Arc<M>` keep it.
 
-### Loading Model Artifacts (`beam::ml::artifact`)
+### Loading Model Artifacts
 
-[`beam::ml::artifact::read_artifact(path)`](../beam/ml/src/artifact.rs) reads model weights, tokenizers, and config files through the Beam filesystem registry (`file::filesystem::get_filesystem`).
+The Candle and ONNX handlers read model weights, tokenizers, and config files through [`beam::io::file::get_filesystem`](../beam/io/file/src/lib.rs) (using the internal [`artifact.rs`](../beam/ml/src/artifact.rs) helper):
 
 - Local paths and `file://` URIs always work.
 - `gs://` URIs work when the `gcp-gcs` feature is enabled.
-- Both Candle and ONNX handlers call `read_artifact` during `load_model`, so models load from local disk or Google Cloud Storage with the same configuration.
+- Both Candle and ONNX handlers load artifacts during `load_model`, so models load from local disk or Google Cloud Storage with the same configuration.
 
 ---
 
@@ -243,9 +252,9 @@ Candle compiles into the worker binary with no Python or C++ runtime.
 
 [`OnnxModelHandler<In, Out, A>`](../beam/ml/src/onnx.rs) runs `.onnx` graphs through the `ort` crate:
 
-- [`OnnxConfig`](../beam/ml/src/onnx.rs): sets `model_path`, `execution_provider`, `allow_cpu_fallback`, `sessions` (default `1`), `intra_threads`, `inter_threads`, `dylib_path`, and `batch_bounds`. The `execution_provider` field is an [`OnnxExecutionProvider`](../beam/ml/src/onnx.rs): `Cpu`, `Cuda { device_id }`, `TensorRt { device_id }` or `CoreMl`.
+- [`OnnxConfig`](../beam/ml/src/onnx.rs): sets `model_path`, `execution_provider`, `allow_cpu_fallback`, `sessions` (default `1`), `intra_threads`, `inter_threads`, `optimization_level`, `dylib_path`, and `batch_bounds`. The `execution_provider` field is an [`OnnxExecutionProvider`](../beam/ml/src/onnx.rs): `Cpu`, `Cuda { device_id }`, `TensorRt { device_id }` or `CoreMl`.
 - **Dynamic library loading**: `apache-beam-ml` always builds `ort` with `load-dynamic`, so `libonnxruntime` is loaded at run time. If `dylib_path` is set, `load_model` initializes `ort` from it (`ort::init_from`). If not, `ort` reads `ORT_DYLIB_PATH`. With `ml-onnx-download`, Cargo downloads Microsoft's prebuilt `libonnxruntime` at build time.
-- **Session pool and thread safety**: `OnnxModelHandler::load_model` reads the model bytes once with `read_artifact` and builds an [`OnnxSessionPool`](../beam/ml/src/onnx.rs) of `sessions` sessions (default `1`). It resolves the execution provider (and `allow_cpu_fallback`) on the first session, then builds the remaining sessions on that provider. `run_inference` checks out a session from the pool, releases the pool lock before `session.run(inputs)` and `parse_outputs`, and returns the session on drop. Call `OnnxConfig::with_sessions(n)` to run up to `n` inference calls concurrently across bundle threads (`0` fails in `load_model`). Each session keeps its own copy of model weights in RAM or VRAM. On CPU, set `with_intra_threads` (for example `cores / sessions`) to avoid thread oversubscription.
+- **Session pool and thread safety**: `OnnxModelHandler::load_model` reads the model bytes once and builds an [`OnnxSessionPool`](../beam/ml/src/onnx.rs) of `sessions` sessions (default `1`). It resolves the execution provider (and `allow_cpu_fallback`) on the first session, then builds the remaining sessions on that provider. `run_inference` receives a session from a lock-free bounded channel (`crossbeam_channel`) before `session.run(inputs)` and `parse_outputs`, and returns the session on drop. Call `OnnxConfig::with_sessions(n)` to run up to `n` inference calls concurrently across bundle threads (`0` fails in `load_model`). Each session keeps its own copy of model weights in RAM or VRAM. On CPU, set `with_intra_threads` (for example `cores / sessions`) to avoid thread oversubscription.
 - [`OnnxAdapter<In, Out>`](../beam/ml/src/onnx.rs): converts `&[In]` into `SessionInputs` (`prepare_inputs`) and extracts `Vec<Out>` from `SessionOutputs` (`parse_outputs`). The [`cv_onnx_classification`](../examples/cv_onnx_classification) and [`table_row_inference`](../examples/README.md#table-row-inference-table_row_inference) examples implement it.
 
 ### Device Flags from the Command Line
@@ -275,7 +284,7 @@ Both attributes are necessary. `#[command(flatten)]` registers the CLI flags wit
 
 - [`RemoteConfig`](../beam/ml/src/remote/mod.rs): configures `auth` ([`RemoteAuth`](../beam/ml/src/remote/auth.rs)) and `timeout` (default 60 s). It also sets `max_retries` (default 5), `initial_retry_backoff` (default 5 s), `max_concurrent_requests` (default 64), and `batch_bounds` (default 1..16). The adapter owns the endpoint, for example `GeminiEndpoint`.
 - **Concurrency and retries**: `load_model` builds a `RemoteClient` with a pooled `reqwest::Client` and a `Semaphore` capped at `max_concurrent_requests`. Requests run on one process-wide Tokio runtime. `run_inference` sends one request per element concurrently. Each attempt holds a semaphore permit. Each request retries its own retryable errors, up to `max_retries` times. `RemoteInferenceError::is_retryable` marks HTTP 429, 5xx, timeouts and network errors as retryable. The delay is exponential backoff with jitter, at most `max_retry_backoff` (default 60 s), or the retry-after delay of the server, also at most `max_retry_backoff`.
-- **Secret resolution**: `RemoteAuth::ApiKey(Secret)` and `RemoteAuth::BearerToken(Secret)` store a [`beam::options::Secret`](../beam/core/src/options/secret.rs) reference (`env:VAR`, `file:/path`, or `gcp:projects/P/secrets/S/versions/V`). The serialized pipeline graph carries only the reference string. The worker resolves the secret during `load_model`. `RemoteAuth::ApplicationDefault` (the default) fetches an OAuth2 token for each request from the GCP metadata server on the worker.
+- **Secret resolution**: `RemoteAuth::ApiKey(Secret)` and `RemoteAuth::BearerToken(Secret)` store a [`beam::options::Secret`](../beam/core/src/options/secret.rs) reference (`env:VAR`, `file:/path`, or `gcp:projects/P/secrets/S/versions/V`). The serialized pipeline graph carries only the reference string. The worker resolves the secret during `load_model`. `RemoteAuth::ApplicationDefault` (the default) fetches OAuth2 tokens through Google Application Default Credentials (`beam_gcp_core::auth`: worker service account on GCP or local ADC). If credentials are missing, `load_model` fails, and a request without a token fails with `RemoteInferenceError::Authentication`.
 - [`RemoteEndpointAdapter<In, Out>`](../beam/ml/src/remote/mod.rs): trait whose `execute` returns a future for one request. [`GeminiAdapter`](../beam/ml/src/remote/gemini.rs) implements it for the Gemini Developer API, Vertex AI, and custom URLs. The [`remote_llm_inference`](../examples/remote_llm_inference) example uses it. A custom adapter must also implement `endpoint`, the URL of its requests, which is the default model id of `RemoteModelHandler`.
 
 ---
