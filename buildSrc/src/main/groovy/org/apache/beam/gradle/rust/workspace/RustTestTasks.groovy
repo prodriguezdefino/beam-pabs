@@ -58,6 +58,10 @@ class RustTestTasks {
       'beam/external/Cargo.toml',
       ':sdks:java:io:google-cloud-platform:expansion-service:shadowJar',
     ],
+    'apache-beam-runner-tests': [
+      'beam/runner-tests/Cargo.toml',
+      ':sdks:java:io:expansion-service:shadowJar',
+    ],
   ]
 
   static void register(RustSdkBuild build) {
