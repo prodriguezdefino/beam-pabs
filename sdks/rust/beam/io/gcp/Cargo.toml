@@ -58,6 +58,10 @@ bigquery = [
     "dep:uuid",
     "dep:beam_io_arrow",
     "dep:chrono",
+    "dep:prost",
+    "dep:tonic",
+    "dep:beam_io_gcp_googleapis",
+    "beam_io_gcp_googleapis/bigquery-storage",
 ]
 pubsub = ["dep:beam_external"]
 
@@ -78,6 +82,9 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }
 google-cloud-gax-internal = { workspace = true, optional = true }
+beam_io_gcp_googleapis = { workspace = true, optional = true }
+prost = { workspace = true, optional = true }
+tonic = { workspace = true, optional = true }
 google-cloud-bigquery = { workspace = true, optional = true }
 google-cloud-bigquery-v2 = { workspace = true, optional = true }
 # The snapshot time of a read session.

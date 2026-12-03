@@ -25,9 +25,9 @@ use std::sync::Arc;
 use beam::schema::{BeamRow, FieldValue};
 use beam_io_arrow::arrow_array::{RecordBatch, StringArray};
 use beam_io_arrow::arrow_schema::{DataType, Field as ArrowField, Schema as ArrowSchema, TimeUnit};
-use beam_io_arrow::{BeamRowCodec, EncodedBatch, FieldSelection};
+use beam_io_arrow::{BeamRowCodec, EncodedBatch, FieldSelection, schema_bytes};
 use beam_io_gcp::bigquery::write::encode::{
-    APPEND_BYTES, Encoder, MAX_REQUEST_BYTES, accepted, schema_bytes, split,
+    APPEND_BYTES, Encoder, MAX_REQUEST_BYTES, accepted, split,
 };
 use beam_io_gcp::bigquery::write::projection::Selection;
 use beam_io_gcp::bigquery::write::table::Destination;

@@ -20,10 +20,16 @@
 //! The server splits of the stream tracker of the Storage Read connector, against a fake
 //! Storage Read service.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use beam::internals::{MetricsContainer, MetricsScope};
+use beam::metrics::{
+    MetricResults, RETRY_WAIT_COUNTER_NAME, THROTTLE_TIME_COUNTER_NAME, THROTTLE_TIME_NAMESPACE,
+};
 use beam::transforms::sdf::RestrictionTracker;
+use beam_io_gcp::bigquery::METRICS;
 use beam_io_gcp::bigquery::read::{StreamRestriction, StreamTracker};
 use google_cloud_bigquery::client::Read;
 use google_cloud_bigquery::model::{
@@ -35,6 +41,8 @@ use google_cloud_gax::options::RequestOptions;
 use google_cloud_gax::response::Response;
 use google_cloud_gax::streaming::ResponseStream;
 use tokio::sync::{Notify, mpsc};
+
+use crate::common::{bq_api_request_count, rpc_error};
 
 fn stream(start: i64) -> StreamRestriction {
     StreamRestriction {
@@ -53,6 +61,7 @@ fn claim(end: i64) -> (String, i64) {
 struct FakeSplits {
     split: bool,
     primary_readable: bool,
+    errors: Mutex<VecDeque<Code>>,
     fractions: Mutex<Vec<f64>>,
     entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     release: Option<Arc<Notify>>,
@@ -65,6 +74,9 @@ impl google_cloud_bigquery::stub::Read for FakeSplits {
         _options: RequestOptions,
     ) -> google_cloud_gax::Result<Response<SplitReadStreamResponse>> {
         self.fractions.lock().unwrap().push(req.fraction);
+        if let Some(code) = self.errors.lock().unwrap().pop_front() {
+            return Err(rpc_error(code));
+        }
         if let Some(release) = &self.release {
             if let Some(entered) = self.entered.lock().unwrap().take() {
                 let _ = entered.send(());
@@ -244,5 +256,62 @@ fn a_split_keeps_the_total_work() {
         total_work(&tracker) + residual.rows_after(residual.start) as f64,
         2_000.0,
         "the primary and the residual hold the work of the stream"
+    );
+}
+
+#[test]
+fn split_read_stream_retries_throttling_and_transient_errors() {
+    let fake = Arc::new(FakeSplits {
+        split: true,
+        primary_readable: true,
+        errors: Mutex::new(VecDeque::from([Code::ResourceExhausted, Code::Unavailable])),
+        ..FakeSplits::default()
+    });
+    let client = Read::from_stub::<FakeSplits>(Arc::clone(&fake));
+    let restriction = StreamRestriction::new(
+        "projects/p/locations/us/sessions/split-retry/streams/0",
+        1_000,
+        1,
+    );
+    let tracker = StreamTracker::new(restriction).with_client(Some(client));
+    assert!(tracker.try_claim(&(
+        "projects/p/locations/us/sessions/split-retry/streams/0".to_string(),
+        100,
+    )));
+
+    let container = Arc::new(MetricsContainer::new());
+    let split = {
+        let _scope = MetricsScope::enter(Arc::clone(&container), Arc::from("SplitStreamStep"));
+        tracker.try_split(0.5)
+    };
+    assert!(split.is_some(), "split succeeds after retries");
+    assert_eq!(fake.fractions.lock().unwrap().len(), 3);
+
+    let metrics = MetricResults::from_container(&container);
+    let throttled = metrics
+        .counter_for_transform(
+            "SplitStreamStep",
+            THROTTLE_TIME_NAMESPACE,
+            THROTTLE_TIME_COUNTER_NAME,
+        )
+        .unwrap_or(0);
+    let retry_wait = metrics
+        .counter_for_transform("SplitStreamStep", METRICS, RETRY_WAIT_COUNTER_NAME)
+        .unwrap_or(0);
+    assert!(throttled >= 100, "throttling-msecs was {throttled}");
+    assert!(retry_wait >= 200, "retry_wait_msecs was {retry_wait}");
+
+    let resource = "//bigquery.googleapis.com/projects/p/locations/us/sessions/split-retry";
+    assert_eq!(
+        bq_api_request_count(resource, "SplitReadStream", "resource_exhausted"),
+        Some(1)
+    );
+    assert_eq!(
+        bq_api_request_count(resource, "SplitReadStream", "unavailable"),
+        Some(1)
+    );
+    assert_eq!(
+        bq_api_request_count(resource, "SplitReadStream", "ok"),
+        Some(1)
     );
 }

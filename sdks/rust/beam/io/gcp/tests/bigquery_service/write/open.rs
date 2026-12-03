@@ -33,8 +33,8 @@ use beam::metrics::{
 use beam::retry::{Decision, RetryWaits};
 use beam_gcp_core::retry::observe_retries;
 use beam_io_arrow::arrow_schema::{DataType, Field as ArrowField, Schema as ArrowSchema};
+use beam_io_arrow::schema_bytes;
 use beam_io_gcp::bigquery::write::client::{is_not_found, open_decision};
-use beam_io_gcp::bigquery::write::encode::schema_bytes;
 use beam_io_gcp::runtime::{block_on_async, client_runtime};
 use bytes::Bytes;
 use google_cloud_auth::credentials::anonymous::Builder as Anonymous;

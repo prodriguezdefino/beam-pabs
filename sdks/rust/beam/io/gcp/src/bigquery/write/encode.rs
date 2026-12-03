@@ -31,18 +31,15 @@ use beam::destinations::{
     DEFAULT_MAX_OPEN_WRITERS, DestinationSink, DestinationWriter, WriterLimits,
 };
 use beam::schema::{BeamRow, FieldValue, Row, RowElement, Schema};
-use beam::transforms::{BundleWindows, DoFn, FinishBundleContext, ProcessContext};
+use beam::transforms::{BundleWindows, DoFn, FinishBundleContext, Outputs, ProcessContext};
 use beam::values::{AnySideInput, SingletonView};
 use beam_io_arrow::arrow_array::{RecordBatch, RecordBatchOptions};
-use beam_io_arrow::arrow_buffer::Buffer;
 use beam_io_arrow::arrow_ipc::convert::try_schema_from_ipc_buffer;
-use beam_io_arrow::arrow_ipc::reader::StreamDecoder;
-use beam_io_arrow::arrow_ipc::writer::{
-    CompressionContext, DictionaryTracker, EncodedData, IpcDataGenerator, IpcWriteOptions,
-    write_message,
-};
 use beam_io_arrow::arrow_schema::Schema as ArrowSchema;
-use beam_io_arrow::{BeamRowCodec, EncodedBatch, RowBatchBuilder, RowCodec, SchemaRowCodec};
+use beam_io_arrow::{
+    BeamRowCodec, EncodedBatch, RowBatchBuilder, RowCodec, SchemaRowCodec, decode_batch,
+    encode_batch, schema_bytes,
+};
 use bytes::Bytes;
 use google_cloud_bigquery::model::ArrowSchema as WriterSchema;
 
@@ -96,6 +93,86 @@ impl WriteCodec<RowElement> for SchemaRowCodec {
 pub struct Encoded {
     pub batches: Vec<EncodedBatch>,
     pub errors: Vec<Row>,
+}
+
+impl<T: 'static> RowBuffer<T> {
+    /// Encodes all buffered rows with `encoder` and `codec`, updating the buffer sizing on
+    /// success and clearing the buffer on error.
+    pub(super) fn encode_into(
+        &mut self,
+        encoder: &Encoder,
+        codec: &impl WriteCodec<T>,
+    ) -> beam::Result<Encoded> {
+        if self.is_empty() {
+            return Ok(Encoded::default());
+        }
+        match encoder.encode(codec, self.rows()) {
+            Ok(encoded) => {
+                self.finish_batch(&encoded.batches);
+                Ok(encoded)
+            }
+            Err(err) => {
+                self.clear();
+                Err(err)
+            }
+        }
+    }
+}
+
+/// Lazily initializes an [`Encoder`] and table resource name from a [`Destination`] side input.
+/// Cloning drops the cached encoder so each `DoFn` copy resolves its own instance.
+pub(super) struct LazyEncoder {
+    destination: SingletonView<Destination>,
+    selection: Arc<Selection>,
+    errors: Arc<Schema>,
+    cached: Option<Arc<(Encoder, String)>>,
+}
+
+impl Clone for LazyEncoder {
+    fn clone(&self) -> Self {
+        Self::new(
+            self.destination.clone(),
+            Arc::clone(&self.selection),
+            Arc::clone(&self.errors),
+        )
+    }
+}
+
+impl LazyEncoder {
+    pub(super) fn new(
+        destination: SingletonView<Destination>,
+        selection: Arc<Selection>,
+        errors: Arc<Schema>,
+    ) -> Self {
+        Self {
+            destination,
+            selection,
+            errors,
+            cached: None,
+        }
+    }
+
+    pub(super) fn side_input(&self) -> &dyn AnySideInput {
+        &self.destination
+    }
+
+    pub(super) fn cached(&self) -> Option<&Arc<(Encoder, String)>> {
+        self.cached.as_ref()
+    }
+
+    pub(super) fn get_or_init<Out: Outputs>(
+        &mut self,
+        ctx: &ProcessContext<'_, Out>,
+    ) -> beam::Result<Arc<(Encoder, String)>> {
+        if let Some(encoder) = &self.cached {
+            return Ok(Arc::clone(encoder));
+        }
+        let destination = ctx.side_input(&self.destination)?;
+        let encoder = Encoder::new(&self.selection, Arc::clone(&self.errors), &destination)?;
+        let pair = Arc::new((encoder, destination.table));
+        self.cached = Some(Arc::clone(&pair));
+        Ok(pair)
+    }
 }
 
 /// Converts rows of one Beam schema into Arrow batches of the column types of one table.
@@ -275,20 +352,7 @@ impl Encoder {
     /// Decodes the rows of a request. Only a request that BigQuery partly rejected takes this
     /// path, so the copies into Arrow buffers do not matter.
     fn decode(&self, batch: &[u8]) -> beam::Result<RecordBatch> {
-        let mut decoder = StreamDecoder::new();
-        let mut schema = Buffer::from(self.schema_bytes.to_vec());
-        while !schema.is_empty() {
-            decoder.decode(&mut schema).map_err(beam::Error::msg)?;
-        }
-        let mut bytes = Buffer::from(batch.to_vec());
-        let mut decoded = None;
-        while !bytes.is_empty() {
-            decoded = decoder
-                .decode(&mut bytes)
-                .map_err(beam::Error::msg)?
-                .or(decoded);
-        }
-        decoded.ok_or_else(|| beam::Error::msg("An Arrow batch of the write did not decode"))
+        decode_batch(&self.schema_bytes, batch.to_vec())
     }
 
     /// A row of the error output: the rejected row and the reason.
@@ -355,43 +419,9 @@ pub fn split(
     Ok(())
 }
 
-/// Returns the IPC message of `schema`, as the `writer_schema` of append requests takes it.
-pub fn schema_bytes(schema: &ArrowSchema) -> beam::Result<Vec<u8>> {
-    let options = IpcWriteOptions::default();
-    let encoded = IpcDataGenerator::default().schema_to_bytes_with_dictionary_tracker(
-        schema,
-        &mut DictionaryTracker::new(false),
-        &options,
-    );
-    message_bytes(encoded, &options)
-}
-
-fn encode_batch(batch: &RecordBatch) -> beam::Result<EncodedBatch> {
-    let options = IpcWriteOptions::default();
-    let (_, encoded) = IpcDataGenerator::default()
-        .encode(
-            batch,
-            &mut DictionaryTracker::new(false),
-            &options,
-            &mut CompressionContext::default(),
-        )
-        .map_err(beam::Error::msg)?;
-    Ok(EncodedBatch {
-        bytes: message_bytes(encoded, &options)?,
-        rows: i64::try_from(batch.num_rows()).map_err(beam::Error::msg)?,
-    })
-}
-
-fn message_bytes(encoded: EncodedData, options: &IpcWriteOptions) -> beam::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    write_message(&mut bytes, encoded, options).map_err(beam::Error::msg)?;
-    Ok(bytes)
-}
-
 /// How an exactly-once write of an unbounded input assigns batches to shards. Each shard
 /// writes to its own buffered stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(dead_code, reason = "used in 56-2b")]
 pub(super) enum Sharding {
     /// One shard for each DoFn copy, so the streams follow the parallelism of the workers.
     Auto,
@@ -402,14 +432,10 @@ pub(super) enum Sharding {
 /// Converts elements into Arrow batches before the shuffle of an exactly-once write, and emits
 /// each batch with a shard key. All batches of a bundle take the same shard, so a shard gets
 /// few large batches.
-#[expect(dead_code, reason = "used in 56-2b")]
 pub(super) struct EncodeFn<C, T> {
-    destination: SingletonView<Destination>,
+    encoder: LazyEncoder,
     codec: C,
-    selection: Arc<Selection>,
-    errors: Arc<Schema>,
     sharding: Sharding,
-    encoder: Option<Arc<Encoder>>,
     shard: i64,
     rows: RowBuffer<T>,
     windows: BundleWindows,
@@ -417,7 +443,6 @@ pub(super) struct EncodeFn<C, T> {
 }
 
 impl<C, T> EncodeFn<C, T> {
-    #[expect(dead_code, reason = "used in 56-2b")]
     pub(super) fn new(
         destination: SingletonView<Destination>,
         codec: C,
@@ -425,13 +450,18 @@ impl<C, T> EncodeFn<C, T> {
         errors: Arc<Schema>,
         sharding: Sharding,
     ) -> Self {
-        Self {
-            destination,
+        Self::with_encoder(
+            LazyEncoder::new(destination, selection, errors),
             codec,
-            selection,
-            errors,
             sharding,
-            encoder: None,
+        )
+    }
+
+    fn with_encoder(encoder: LazyEncoder, codec: C, sharding: Sharding) -> Self {
+        Self {
+            encoder,
+            codec,
+            sharding,
             // `random` gives a new value for each copy.
             shard: random() as i64,
             rows: RowBuffer::default(),
@@ -443,24 +473,11 @@ impl<C, T> EncodeFn<C, T> {
 
 impl<C: WriteCodec<T>, T: 'static> EncodeFn<C, T> {
     /// Converts the buffered elements: the elements that do not convert, then the batches.
-    #[expect(dead_code, reason = "used in 56-2b")]
     fn flush(&mut self) -> beam::Result<Vec<EncodeOut>> {
-        let Some(encoder) = &self.encoder else {
+        let Some(encoder) = self.encoder.cached() else {
             return Ok(Vec::new());
         };
-        if self.rows.is_empty() {
-            return Ok(Vec::new());
-        }
-        let Encoded { batches, errors } = match encoder.encode(&self.codec, self.rows.rows()) {
-            Ok(encoded) => {
-                self.rows.finish_batch(&encoded.batches);
-                encoded
-            }
-            Err(err) => {
-                self.rows.clear();
-                return Err(err);
-            }
-        };
+        let Encoded { batches, errors } = self.rows.encode_into(&encoder.0, &self.codec)?;
         let shard = self.shard;
         Ok(errors
             .into_iter()
@@ -473,18 +490,11 @@ impl<C: WriteCodec<T>, T: 'static> EncodeFn<C, T> {
 /// Each copy starts with an empty buffer and no encoder.
 impl<C: Clone, T> Clone for EncodeFn<C, T> {
     fn clone(&self) -> Self {
-        Self::new(
-            self.destination.clone(),
-            self.codec.clone(),
-            Arc::clone(&self.selection),
-            Arc::clone(&self.errors),
-            self.sharding,
-        )
+        Self::with_encoder(self.encoder.clone(), self.codec.clone(), self.sharding)
     }
 }
 
 /// A batch with its shard key, or a row that does not convert.
-#[expect(dead_code, reason = "used in 56-2b")]
 type EncodeOut = Result<(i64, EncodedBatch), Row>;
 
 impl<C: WriteCodec<T>, T: DefaultCoder> DoFn for EncodeFn<C, T> {
@@ -492,7 +502,7 @@ impl<C: WriteCodec<T>, T: DefaultCoder> DoFn for EncodeFn<C, T> {
     type Out = EncodeOut;
 
     fn side_inputs(&self) -> Vec<&dyn AnySideInput> {
-        vec![&self.destination]
+        vec![self.encoder.side_input()]
     }
 
     fn start_bundle(&mut self) -> beam::Result {
@@ -506,14 +516,7 @@ impl<C: WriteCodec<T>, T: DefaultCoder> DoFn for EncodeFn<C, T> {
     }
 
     fn process_element(&mut self, row: T, ctx: &mut ProcessContext<'_, Self::Out>) -> beam::Result {
-        if self.encoder.is_none() {
-            let destination = ctx.side_input(&self.destination)?;
-            self.encoder = Some(Arc::new(Encoder::new(
-                &self.selection,
-                Arc::clone(&self.errors),
-                &destination,
-            )?));
-        }
+        self.encoder.get_or_init(ctx)?;
         self.windows.add(GLOBAL, ctx.timestamp());
         let bytes = self.codec.estimated_bytes(&row);
         if self.rows.push(row, bytes) {
@@ -533,7 +536,6 @@ impl<C: WriteCodec<T>, T: DefaultCoder> DoFn for EncodeFn<C, T> {
 
 /// A random number without a random number crate. Shards must be well spread, not
 /// unpredictable.
-#[expect(dead_code, reason = "used in 56-2b")]
 pub(super) fn random() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     std::collections::hash_map::RandomState::new()
@@ -544,7 +546,6 @@ pub(super) fn random() -> u64 {
 /// Opens one batch writer for each table and window of a routed exactly-once write of an
 /// unbounded input. Each writer takes the next shard of its table, so a table has at most
 /// `sharding.shards()` buffered streams.
-#[expect(dead_code, reason = "used in 56-2b")]
 pub(super) struct EncodeBatchSink<C, T> {
     tables: TableLoader,
     codec: C,
@@ -554,7 +555,6 @@ pub(super) struct EncodeBatchSink<C, T> {
 }
 
 impl<C, T> EncodeBatchSink<C, T> {
-    #[expect(dead_code, reason = "used in 56-2b")]
     pub(super) fn new(
         tables: TableLoader,
         codec: C,
@@ -572,7 +572,6 @@ impl<C, T> EncodeBatchSink<C, T> {
 }
 
 /// Converts the rows of one table into batches and keeps them until the writer closes.
-#[expect(dead_code, reason = "used in 56-2b")]
 pub(super) struct EncodeBatchWriter<C, T> {
     key: (Vec<u8>, i64),
     codec: C,
@@ -583,22 +582,8 @@ pub(super) struct EncodeBatchWriter<C, T> {
 }
 
 impl<C: WriteCodec<T>, T: 'static> EncodeBatchWriter<C, T> {
-    #[expect(dead_code, reason = "used in 56-2b")]
     fn encode_buffered(&mut self, failures: &mut Vec<Row>) -> beam::Result {
-        if self.rows.is_empty() {
-            return Ok(());
-        }
-        let Encoded { batches, errors } = match self.encoder.0.encode(&self.codec, self.rows.rows())
-        {
-            Ok(encoded) => {
-                self.rows.finish_batch(&encoded.batches);
-                encoded
-            }
-            Err(err) => {
-                self.rows.clear();
-                return Err(err);
-            }
-        };
+        let Encoded { batches, errors } = self.rows.encode_into(&self.encoder.0, &self.codec)?;
         failures.extend(errors);
         for batch in batches {
             self.batches_bytes = self.batches_bytes.saturating_add(batch.bytes.len());
@@ -670,7 +655,6 @@ impl<C: WriteCodec<T>, T: DefaultCoder> DestinationWriter for EncodeBatchWriter<
 
 /// Emits each batch of a closed batch writer with the shard key of its writer.
 #[derive(Clone)]
-#[expect(dead_code, reason = "used in 56-2b")]
 pub(super) struct SplitBatchesFn;
 
 impl DoFn for SplitBatchesFn {

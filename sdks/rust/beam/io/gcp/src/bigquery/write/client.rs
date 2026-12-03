@@ -22,14 +22,19 @@
 //! The module is public only for the open tests: they check `open_decision` against the
 //! errors of a fake Write service, and no transform opens a stream without a real table.
 
+use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
-use beam::retry::{Backoff, Decision};
+use beam::retry::{Backoff, Decision, with_throttled_retries};
 pub(super) use beam_gcp_core::retry::transient_decision;
+use google_cloud_bigquery::client::Write;
 use google_cloud_bigquery::error::WriterBuilderError;
 use google_cloud_gax::error::rpc::Code;
 
+use crate::bigquery::METRICS;
 pub(super) use crate::bigquery::clients::{CALL_RETRY, table_client, write_client};
+use crate::runtime::block_on_async;
 
 /// Appends and the opening of a stream: 500 retries, with waits of at most 20 seconds. A new
 /// table can answer `NOT_FOUND` for a while, and quota errors pass with time.
@@ -38,6 +43,26 @@ pub(super) const APPEND_RETRY: Backoff = Backoff {
     initial: Duration::from_secs(1),
     max: Duration::from_secs(20),
 };
+
+/// Opens or reattaches to a Storage Write stream using `build`, retrying transient and
+/// `NOT_FOUND` errors with [`APPEND_RETRY`].
+pub(super) fn open_stream<W, F>(
+    client: Option<Arc<Write>>,
+    context: &str,
+    build: F,
+) -> beam::Result<W>
+where
+    W: Send,
+    F: AsyncFn(&Write) -> Result<W, WriterBuilderError> + Send,
+{
+    block_on_async(async move {
+        let client = write_client(client).await?;
+        with_throttled_retries(APPEND_RETRY, METRICS, open_decision, || build(&client))
+            .await
+            .map_err(io::Error::other)
+    })
+    .map_err(|e| beam::Error::from(e).context(context))
+}
 
 /// Retries the open of a stream after a transient error or `NOT_FOUND`. A new table can
 /// answer `NOT_FOUND` for a short time, which is not throttling.
