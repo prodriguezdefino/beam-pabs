@@ -29,7 +29,7 @@ use std::time::Duration;
 use beam::coders::DefaultCoder;
 use beam::destinations::{DestinationSink, DestinationWriter, MetadataCache, MetadataCacheConfig};
 use beam::metrics::ApiRequest;
-use beam::retry::{RetryWaits, with_throttled_retries};
+use beam::retry::RetryWaits;
 use beam::runtime::InFlightWindow;
 use beam::schema::{Row, Schema};
 use beam::transforms::{BundleWindows, DoFn, FinishBundleContext, ProcessContext};
@@ -48,26 +48,23 @@ use tokio::task::JoinError;
 
 use super::append::{Failure, append_status};
 use super::buffer::{RowBuffer, in_flight_limit};
-use super::client::{APPEND_RETRY, open_decision, write_client};
-use super::encode::{Encoded, Encoder, WriteCodec};
+use super::client::open_stream;
+use super::encode::{Encoded, Encoder, LazyEncoder, WriteCodec};
 use super::encoded_batch::Request;
 use super::projection::Selection;
 use super::table::{Destination, ResolvedTable, TableLoader};
-use super::{GLOBAL, emit_global, finish_timestamp};
+use super::{GLOBAL, emit_all_global};
 use crate::bigquery::METRICS;
 use crate::bigquery::table::{api_request, record_sink_lineage};
 use crate::runtime::{block_on_async, client_runtime};
 
 /// The largest number of default stream writers that a routed sink keeps.
-#[expect(dead_code, reason = "used in 56-2b")]
 const MAX_CACHED_WRITERS: u64 = 256;
 
 /// How long a routed sink keeps the writer of a table that no bundle writes to.
-#[expect(dead_code, reason = "used in 56-2b")]
 const WRITER_IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// How long a routed sink keeps the writer of a table at most.
-#[expect(dead_code, reason = "used in 56-2b")]
 const WRITER_LIFETIME: Duration = Duration::from_secs(60 * 60);
 
 /// The encoder and the default stream writer of one table.
@@ -85,15 +82,17 @@ fn open_default_writer(
     let schema = encoder.0.writer_schema();
     let table = encoder.1.clone();
     let waits = Arc::new(RetryWaits::default());
-    let stream_result = block_on_async(async {
-        let client = write_client(client).await?;
-        // This loop owns the retries of the open, as the writer's policy retries only the
-        // appends. A new table can answer NOT_FOUND for a short time.
-        with_throttled_retries(APPEND_RETRY, METRICS, open_decision, || {
+    let open_waits = Arc::clone(&waits);
+    // This loop owns the retries of the open, as the writer's policy retries only the appends.
+    // A new table can answer NOT_FOUND for a short time.
+    let stream_result = open_stream(
+        client,
+        "Cannot open the default stream",
+        async move |client| {
             let (retry, backoff) = observe_retries(
                 RetryableErrors.with_time_limit(RETRY_TIME_LIMIT),
                 ExponentialBackoff::default(),
-                Arc::clone(&waits),
+                Arc::clone(&open_waits),
             );
             client
                 .open_default_stream(&table)
@@ -102,13 +101,11 @@ fn open_default_writer(
                 .with_backoff_policy(backoff)
                 .with_attempt_timeout(append_timeout)
                 .build_arrow(schema.clone())
-        })
-        .await
-        .map_err(io::Error::other)
-    });
+                .await
+        },
+    );
     waits.record(METRICS);
-    let stream = stream_result
-        .map_err(|e| beam::Error::from(e).context("Cannot open the default stream"))?;
+    let stream = stream_result?;
     Ok(Arc::new(Writer {
         encoder,
         stream: Arc::new(stream),
@@ -141,26 +138,13 @@ impl<C: WriteCodec<T>, T: 'static> DefaultBuffer<C, T> {
         Ok(())
     }
 
-    #[expect(dead_code, reason = "used in 56-2b")]
     fn buffered_bytes(&self) -> usize {
         self.rows.buffered_bytes()
     }
 
     fn send(&mut self, rejected: &mut Vec<Row>) -> beam::Result {
-        if self.rows.is_empty() {
-            return Ok(());
-        }
         let Encoded { batches, errors } =
-            match self.writer.encoder.0.encode(&self.codec, self.rows.rows()) {
-                Ok(encoded) => {
-                    self.rows.finish_batch(&encoded.batches);
-                    encoded
-                }
-                Err(err) => {
-                    self.rows.clear();
-                    return Err(err);
-                }
-            };
+            self.rows.encode_into(&self.writer.encoder.0, &self.codec)?;
         rejected.extend(errors);
         if batches.is_empty() {
             return Ok(());
@@ -207,10 +191,8 @@ impl<C: WriteCodec<T>, T: 'static> DefaultBuffer<C, T> {
 /// waits for all of them, so the bundle succeeds only when BigQuery has every row. Emits the
 /// rows that BigQuery rejects.
 pub(super) struct WriteDefaultFn<C, T> {
-    destination: SingletonView<Destination>,
+    encoder: LazyEncoder,
     codec: C,
-    selection: Arc<Selection>,
-    errors: Arc<Schema>,
     client: Option<Arc<Write>>,
     append_timeout: Duration,
     buffer: Option<DefaultBuffer<C, T>>,
@@ -228,11 +210,23 @@ impl<C, T> WriteDefaultFn<C, T> {
         client: Option<Arc<Write>>,
         append_timeout: Duration,
     ) -> Self {
-        Self {
-            destination,
+        Self::with_encoder(
+            LazyEncoder::new(destination, selection, errors),
             codec,
-            selection,
-            errors,
+            client,
+            append_timeout,
+        )
+    }
+
+    fn with_encoder(
+        encoder: LazyEncoder,
+        codec: C,
+        client: Option<Arc<Write>>,
+        append_timeout: Duration,
+    ) -> Self {
+        Self {
+            encoder,
+            codec,
             client,
             append_timeout,
             buffer: None,
@@ -248,9 +242,7 @@ impl<C: WriteCodec<T>, T: 'static> WriteDefaultFn<C, T> {
         if self.buffer.is_some() {
             return Ok(());
         }
-        let destination = ctx.side_input(&self.destination)?;
-        let encoder = Encoder::new(&self.selection, Arc::clone(&self.errors), &destination)?;
-        let pair = Arc::new((encoder, destination.table));
+        let pair = self.encoder.get_or_init(ctx)?;
         let writer = open_default_writer(pair, self.client.clone(), self.append_timeout)?;
         self.buffer = Some(DefaultBuffer::new(self.codec.clone(), writer));
         Ok(())
@@ -325,11 +317,9 @@ fn settle_append(
 /// Each copy opens its own writer on the shared connections, and starts with empty buffers.
 impl<C: Clone, T> Clone for WriteDefaultFn<C, T> {
     fn clone(&self) -> Self {
-        Self::new(
-            self.destination.clone(),
+        Self::with_encoder(
+            self.encoder.clone(),
             self.codec.clone(),
-            Arc::clone(&self.selection),
-            Arc::clone(&self.errors),
             self.client.clone(),
             self.append_timeout,
         )
@@ -341,7 +331,7 @@ impl<C: WriteCodec<T>, T: DefaultCoder> DoFn for WriteDefaultFn<C, T> {
     type Out = Row;
 
     fn side_inputs(&self) -> Vec<&dyn AnySideInput> {
-        vec![&self.destination]
+        vec![self.encoder.side_input()]
     }
 
     fn process_element(&mut self, row: T, ctx: &mut ProcessContext<'_, Row>) -> beam::Result {
@@ -370,10 +360,7 @@ impl<C: WriteCodec<T>, T: DefaultCoder> DoFn for WriteDefaultFn<C, T> {
             }
             None => Ok(()),
         };
-        let timestamp = finish_timestamp(&mut self.windows);
-        rejected
-            .into_iter()
-            .try_for_each(|row| emit_global(ctx, row, timestamp))?;
+        emit_all_global(ctx, &mut self.windows, rejected)?;
         settled
     }
 
@@ -389,7 +376,6 @@ impl<C: WriteCodec<T>, T: DefaultCoder> DoFn for WriteDefaultFn<C, T> {
 ///
 /// The writers stay open across bundles, so a table opens its writer once and not once for
 /// each bundle. The copies of the step share the writers.
-#[expect(dead_code, reason = "used in 56-2b")]
 pub(super) struct DefaultStreamSink<C, T> {
     tables: TableLoader,
     codec: C,
@@ -400,7 +386,6 @@ pub(super) struct DefaultStreamSink<C, T> {
 }
 
 impl<C, T> DefaultStreamSink<C, T> {
-    #[expect(dead_code, reason = "used in 56-2b")]
     pub(super) fn new(
         tables: TableLoader,
         codec: C,
@@ -423,7 +408,6 @@ impl<C, T> DefaultStreamSink<C, T> {
 }
 
 /// The buffer of one table in one bundle, on the shared writer of the table.
-#[expect(dead_code, reason = "used in 56-2b")]
 pub(super) struct DefaultStreamWriter<C, T> {
     buffer: DefaultBuffer<C, T>,
 }

@@ -68,49 +68,74 @@ pub mod append;
 #[doc(hidden)]
 pub mod buffer;
 #[doc(hidden)]
+pub mod buffered;
+mod buffered_pool;
+#[doc(hidden)]
 pub mod client;
+#[doc(hidden)]
+pub mod commit;
 mod default_stream;
 mod disposition;
 #[doc(hidden)]
 pub mod encode;
 mod encoded_batch;
 mod options;
+mod pending;
 #[doc(hidden)]
 pub mod projection;
+mod routed;
+mod static_write;
 #[doc(hidden)]
 pub mod table;
+mod typed;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use beam::Instant;
 use beam::coders::DefaultCoder;
-use beam::destinations::{Direct, DirectRouting, RoutingError, RoutingMode, failed_row_schema};
+use beam::destinations::{
+    DestinationErrors, Direct, DirectRouting, Keyed, ResolveBytesFn, RoutingError, RoutingMode,
+    RowTemplate, encode_key_fn, failed_row_schema, kv_value_row_schema, resolve_decoded,
+    routed_failure_schema, row_route, template_key_fn, template_resolve,
+};
 use beam::pipeline::Pipeline;
-use beam::schema::{BeamRow, Row, Schema};
+use beam::schema::{FieldType, Row, RowElement, Schema};
 use beam::transforms::display_data::DisplayDataBuilder;
 use beam::transforms::{
-    BundleWindows, FinishBundleContext, Impulse, Outputs, PTransform, ParDo, TryPTransform,
-    WriteResult,
+    BundleWindows, FinishBundleContext, Outputs, PTransform, TryPTransform, WriteResult,
 };
 use beam::values::{IsBounded, PCollection};
 use beam::windowing::{BoundedWindow, GlobalWindow, GlobalWindows, WindowInto};
-use beam_io_arrow::{BeamRowCodec, SchemaRowCodec};
+use beam_io_arrow::SchemaRowCodec;
 use google_cloud_bigquery::client::Write as StorageWriteClient;
 use google_cloud_bigquery_v2::client::TableService;
 
-use crate::bigquery::table::TableRef;
 use crate::options::GcpOptions;
-use default_stream::WriteDefaultFn;
-use encode::WriteCodec;
 use projection::Selection;
-use table::{PrepareTableFn, TableClientId};
+use table::TableClientId;
 
 pub use disposition::{CreateDisposition, WriteDisposition};
 pub use options::{Semantics, WriteOptions};
+pub use typed::Write;
+
+/// The flush interval of an unbounded exactly-once write when the options set none.
+const DEFAULT_TRIGGERING_FREQUENCY: Duration = Duration::from_secs(5);
+
+/// The resolve function of a routed write: from the encoded key to a table spec.
+type SpecResolve = ResolveBytesFn<String>;
 
 /// Schema of the failure output for input rows of `schema`: the rejected row and the reason.
 pub fn write_failure_schema(schema: &Schema) -> Schema {
     failed_row_schema(schema)
+}
+
+/// Validated expansion inputs shared by static and routed BigQuery writes.
+struct PreparedWrite {
+    step: String,
+    unbounded: bool,
+    project: Option<String>,
+    selection: Arc<Selection>,
 }
 
 #[derive(Clone)]
@@ -118,6 +143,7 @@ struct WriteConfig {
     options: WriteOptions,
     client: Option<Arc<StorageWriteClient>>,
     tables: Option<(TableClientId, TableService)>,
+    destination_errors: Option<DestinationErrors>,
 }
 
 impl WriteConfig {
@@ -126,21 +152,32 @@ impl WriteConfig {
             options,
             client: None,
             tables: None,
+            destination_errors: None,
         }
     }
 
-    fn expand_static<C: WriteCodec<T>, T: DefaultCoder>(
+    /// Wraps `resolve`, which takes the key and the table spec of the options, into the
+    /// resolve function of the encoded key.
+    fn spec_resolve<K: DefaultCoder>(
+        &self,
+        resolve: impl Fn(&K, &str) -> beam::Result<String> + Send + Sync + 'static,
+    ) -> SpecResolve {
+        let base = self.options.table_spec.clone();
+        resolve_decoded(base, move |key: &K, base: &String| resolve(key, base))
+    }
+
+    /// Validates options common to static and routed writes, checks triggering frequency
+    /// against `bounded`, reads the default GCP project, and builds the field [`Selection`].
+    fn prepare(
         &self,
         pipeline: &Pipeline,
         bounded: IsBounded,
-        codec: C,
-        windowed_elements: impl FnOnce() -> PCollection<T>,
-    ) -> beam::Result<WriteResult> {
+        schema: Arc<Schema>,
+    ) -> beam::Result<PreparedWrite> {
         let step = pipeline.scope_name().unwrap_or_default();
         let options = &self.options;
-        TableRef::parse(&options.table_spec).map_err(|e| beam::Error::from(e).context(&step))?;
         options.validate_common().map_err(|e| e.context(&step))?;
-        let _unbounded = match (bounded, options.triggering_frequency) {
+        let unbounded = match (bounded, options.triggering_frequency) {
             (IsBounded::Unbounded, _) => true,
             (IsBounded::Bounded, None) => false,
             (IsBounded::Bounded, Some(_)) => {
@@ -155,15 +192,6 @@ impl WriteConfig {
             .view_as::<GcpOptions>()
             .ok()
             .and_then(|gcp| gcp.project);
-        let (reference, resource) = TableRef::parse(&options.table_spec)
-            .and_then(|table| {
-                Ok((
-                    table.table_reference(project.as_deref())?,
-                    table.resource_name(project.as_deref())?,
-                ))
-            })
-            .map_err(|e| beam::Error::from(e).context(&step))?;
-        let schema = Arc::clone(codec.schema());
         let selection = Arc::new(
             Selection::new(
                 schema,
@@ -172,56 +200,25 @@ impl WriteConfig {
             )
             .map_err(|e| e.context(&step))?,
         );
-        let errors = Arc::new(write_failure_schema(selection.error_input()));
-
-        let impulse = pipeline.apply("Impulse", Impulse::new());
-        let destination = impulse
-            .apply(
-                "PrepareTable",
-                ParDo::new(PrepareTableFn {
-                    reference,
-                    table: resource,
-                    schema: Arc::clone(selection.written()),
-                    options: options.clone(),
-                    tables: self.tables.as_ref().map(|(_, t)| t.clone()),
-                }),
-            )
-            .as_singleton();
-        let elements = windowed_elements();
-        let failures = match options.semantics {
-            Semantics::AtLeastOnce => elements.apply(
-                "WriteDefaultStream",
-                ParDo::new(WriteDefaultFn::new(
-                    destination,
-                    codec,
-                    Arc::clone(&selection),
-                    Arc::clone(&errors),
-                    self.client.clone(),
-                    options.append_timeout,
-                )),
-            ),
-            Semantics::ExactlyOnce => {
-                return Err(beam::Error::msg(
-                    "Exactly-once Storage Write streams are added in 56-2b",
-                )
-                .context(&step));
-            }
-        }
-        .with_row_schema(&errors);
-        Ok(WriteResult { failures })
+        Ok(PreparedWrite {
+            step,
+            unbounded,
+            project,
+            selection,
+        })
     }
 }
 
-/// Writes Beam rows to a BigQuery table through the Storage Write API, and returns a
+/// Writes Beam rows to one or more BigQuery tables through the Storage Write API, and returns a
 /// [`WriteResult`] with the rejected rows.
 pub struct WriteRows<M: RoutingMode = Direct> {
     config: WriteConfig,
-    routing: M::Routing<Row, ()>,
+    routing: M::Routing<Row, SpecResolve>,
 }
 
 impl<M: RoutingMode> Clone for WriteRows<M>
 where
-    M::Routing<Row, ()>: Clone,
+    M::Routing<Row, SpecResolve>: Clone,
 {
     fn clone(&self) -> Self {
         Self {
@@ -239,12 +236,49 @@ impl WriteRows<Direct> {
             routing: Ok(DirectRouting::Static),
         }
     }
+
+    /// Selects a destination key from each [`Row`] with `route` and resolves the key and base
+    /// `table_spec` to a destination table spec with `resolve`.
+    pub fn with_destination<K: DefaultCoder>(
+        mut self,
+        route: impl Fn(&Row) -> K + Send + Sync + 'static,
+        resolve: impl Fn(&K, &str) -> beam::Result<String> + Send + Sync + 'static,
+    ) -> Self {
+        let next = DirectRouting::Route {
+            route: encode_key_fn(route),
+            resolve: self.config.spec_resolve(resolve),
+        };
+        self.routing = DirectRouting::replace(self.routing, next);
+        self
+    }
+
+    /// Evaluates `template` (`{field}`, `{nested.field}`, `{$WINDOW}`, `{$PANE_INDEX}`,
+    /// `{$YYYY}`, `{$MM}`, `{$DD}`) on encoded rows to select each destination table.
+    pub fn with_destination_template(mut self, template: impl Into<String>) -> Self {
+        self.routing =
+            DirectRouting::replace(self.routing, DirectRouting::Template(template.into()));
+        self
+    }
+
+    /// Accepts a `PCollection<(K, Row)>` and resolves each key and base `table_spec` to a
+    /// destination table spec with `resolve`.
+    pub fn with_routed_input<K: DefaultCoder>(
+        self,
+        resolve: impl Fn(&K, &str) -> beam::Result<String> + Send + Sync + 'static,
+    ) -> WriteRows<Keyed<K>> {
+        let resolve = self.config.spec_resolve(resolve);
+        WriteRows {
+            routing: DirectRouting::into_keyed(self.routing, resolve),
+            config: self.config,
+        }
+    }
 }
 
 impl<M: RoutingMode> WriteRows<M> {
     /// Writes with `client` instead of a client with Application Default Credentials. A
     /// worker gets the client when it builds the pipeline again, so build it the same way on
-    /// every machine.
+    /// every machine. The commit of a bounded exactly-once write always uses Application
+    /// Default Credentials.
     pub fn with_client(mut self, client: StorageWriteClient) -> Self {
         self.config.client = Some(Arc::new(client));
         self
@@ -253,6 +287,16 @@ impl<M: RoutingMode> WriteRows<M> {
     /// Creates and checks the table with `tables`, as for [`with_client`](Self::with_client).
     pub fn with_table_client(mut self, tables: TableService) -> Self {
         self.config.tables = Some((TableClientId::unique(), tables));
+        self
+    }
+
+    /// Sets what a routed write does when a table fails for good: a missing table with
+    /// [`CreateDisposition::CreateNever`], a denied permission or a table spec that is not
+    /// valid. The default, [`DestinationErrors::Fail`], fails the bundle.
+    /// [`DestinationErrors::ToFailures`] sends the rows of that table to the failures, with
+    /// `destination` set. The expansion of a static write fails with this setting.
+    pub fn with_destination_errors(mut self, destination_errors: DestinationErrors) -> Self {
+        self.config.destination_errors = Some(destination_errors);
         self
     }
 }
@@ -283,10 +327,48 @@ impl WriteRows<Direct> {
                             .as_row_elements()
                     })
             }
-            DirectRouting::Route { .. } | DirectRouting::Template(_) => {
-                Err(beam::Error::msg("Routed BigQuery writes are added in 56-2b").context(&step))
+            DirectRouting::Route { route, resolve } => self.config.expand_routed::<_, _, Direct>(
+                codec,
+                Arc::clone(resolve),
+                Some(row_route(Arc::clone(route), Arc::clone(&schema))),
+                &input.as_row_elements(),
+            ),
+            DirectRouting::Template(template) => {
+                let template =
+                    RowTemplate::new(template.as_str(), &schema).map_err(|e| e.context(&step))?;
+                self.config.expand_routed::<_, _, Direct>(
+                    codec,
+                    template_resolve(),
+                    Some(template_key_fn(template)),
+                    &input.as_row_elements(),
+                )
             }
         }
+    }
+}
+
+impl<K: DefaultCoder> WriteRows<Keyed<K>> {
+    fn try_expand_ref(&self, input: &PCollection<(K, Row)>) -> beam::Result<WriteResult> {
+        let pipeline = input.pipeline();
+        let step = pipeline.scope_name().unwrap_or_default();
+        let schema = kv_value_row_schema(input)
+            .ok_or_else(|| beam::Error::msg(format!("{step}: the input has no row schema")))?;
+        let resolve = self
+            .routing
+            .as_ref()
+            .map_err(|e| routing_error(*e, &step))?;
+        // The row of a key-value pair decodes as a `Row`, so the pairs pass as row elements.
+        let elements = PCollection::<(K, RowElement)>::new(
+            input.id().to_string(),
+            input.coder_id(),
+            pipeline.clone(),
+        );
+        self.config.expand_routed::<_, _, Keyed<K>>(
+            SchemaRowCodec::new(schema),
+            Arc::clone(resolve),
+            None,
+            &elements,
+        )
     }
 }
 
@@ -296,11 +378,29 @@ impl TryPTransform<PCollection<Row>> for WriteRows<Direct> {
 
     fn populate_display_data(&self, builder: &mut DisplayDataBuilder) {
         self.config.options.populate_display_data(builder);
+        if let Ok(DirectRouting::Template(template)) = &self.routing {
+            builder.add_text("destination_template", template);
+        }
     }
 
-    /// Fails if the options are invalid, the input has no row schema, or the options set a
-    /// triggering frequency for a bounded input.
+    /// Fails if the options are invalid, the input has no row schema, the write has two
+    /// routing settings, or the options set a triggering frequency for a bounded input.
     fn try_expand(self, input: &PCollection<Row>) -> beam::Result<WriteResult> {
+        self.try_expand_ref(input)
+    }
+}
+
+impl<K: DefaultCoder> TryPTransform<PCollection<(K, Row)>> for WriteRows<Keyed<K>> {
+    type Output = WriteResult;
+    type Error = beam::Error;
+
+    fn populate_display_data(&self, builder: &mut DisplayDataBuilder) {
+        self.config.options.populate_display_data(builder);
+    }
+
+    /// Fails if the options are invalid, the input has no row schema, the write has two
+    /// routing settings, or the options set a triggering frequency for a bounded input.
+    fn try_expand(self, input: &PCollection<(K, Row)>) -> beam::Result<WriteResult> {
         self.try_expand_ref(input)
     }
 }
@@ -324,12 +424,43 @@ fn emit_global<T: Outputs>(
     ctx.emit(output, GLOBAL, timestamp)
 }
 
+/// Emits every item in `outputs` from `finish_bundle` in the global window at the earliest
+/// timestamp recorded in `windows`.
+fn emit_all_global<T: Outputs>(
+    ctx: &mut FinishBundleContext<'_, T>,
+    windows: &mut BundleWindows,
+    outputs: impl IntoIterator<Item = T>,
+) -> beam::Result {
+    let timestamp = finish_timestamp(windows);
+    outputs
+        .into_iter()
+        .try_for_each(|output| emit_global(ctx, output, timestamp))
+}
+
 /// Records `error` as a construction error and returns a [`WriteResult`] with no producer.
-fn invalid_write(pipeline: &Pipeline, schema: &Arc<Schema>, error: beam::Error) -> WriteResult {
-    let err_schema = write_failure_schema(schema);
+fn invalid_write(
+    pipeline: &Pipeline,
+    schema: Arc<Schema>,
+    routed: bool,
+    error: beam::Error,
+) -> WriteResult {
+    let err_schema = if routed {
+        routed_failure_schema(FieldType::row(schema))
+    } else {
+        write_failure_schema(&schema)
+    };
     let coder_id = pipeline.register_row_coder(&err_schema);
     WriteResult {
         failures: pipeline.invalid_construction(error).output(&coder_id),
+    }
+}
+
+/// Whether a [`Direct`] write has a routing setting.
+fn is_routed<T, R>(routing: &Result<DirectRouting<T, R>, RoutingError>) -> bool {
+    match routing {
+        Ok(DirectRouting::Static) => false,
+        Ok(DirectRouting::Route { .. } | DirectRouting::Template(_))
+        | Err(RoutingError::AlreadySet | RoutingError::InputChanged) => true,
     }
 }
 
@@ -349,105 +480,23 @@ impl PTransform<PCollection<Row>> for WriteRows<Direct> {
             let schema = input
                 .row_schema()
                 .unwrap_or_else(|| Arc::new(Schema::new(Vec::new())));
-            invalid_write(input.pipeline(), &schema, e)
+            invalid_write(input.pipeline(), schema, is_routed(&self.routing), e)
         })
     }
 }
 
-/// Writes values of a `#[derive(BeamRow)]` type to a BigQuery table through the Storage Write
-/// API, using the schema of `T`.
-pub struct Write<T: 'static, M: RoutingMode = Direct> {
-    config: WriteConfig,
-    routing: M::Routing<T, ()>,
-}
-
-impl<T: 'static, M: RoutingMode> Clone for Write<T, M>
-where
-    M::Routing<T, ()>: Clone,
-{
-    fn clone(&self) -> Self {
-        Self {
-            config: self.config.clone(),
-            routing: self.routing.clone(),
-        }
-    }
-}
-
-impl<T: 'static> Write<T, Direct> {
-    /// Writes to the table and settings in `options`.
-    pub fn new(options: WriteOptions) -> Self {
-        Self {
-            config: WriteConfig::new(options),
-            routing: Ok(DirectRouting::Static),
-        }
-    }
-}
-
-impl<T: 'static, M: RoutingMode> Write<T, M> {
-    /// Writes with `client` instead of a client with Application Default Credentials, as
-    /// [`WriteRows::with_client`] does.
-    pub fn with_client(mut self, client: StorageWriteClient) -> Self {
-        self.config.client = Some(Arc::new(client));
-        self
-    }
-
-    /// Creates and checks the table with `tables`, as [`WriteRows::with_table_client`] does.
-    pub fn with_table_client(mut self, tables: TableService) -> Self {
-        self.config.tables = Some((TableClientId::unique(), tables));
-        self
-    }
-}
-
-impl<T: BeamRow + DefaultCoder> Write<T, Direct> {
-    fn try_expand_ref(&self, input: &PCollection<T>) -> beam::Result<WriteResult> {
-        let pipeline = input.pipeline();
-        let step = pipeline.scope_name().unwrap_or_default();
-        let routing = self
-            .routing
-            .as_ref()
-            .map_err(|e| routing_error(*e, &step))?;
-        match routing {
-            DirectRouting::Static => self.config.expand_static(
-                pipeline,
-                input.is_bounded(),
-                BeamRowCodec::<T>::new(),
-                || input.apply("GlobalWindow", WindowInto::new(GlobalWindows)),
-            ),
-            DirectRouting::Route { .. } | DirectRouting::Template(_) => {
-                Err(beam::Error::msg("Routed BigQuery writes are added in 56-2b").context(&step))
-            }
-        }
-    }
-}
-
-impl<T: BeamRow + DefaultCoder> TryPTransform<PCollection<T>> for Write<T, Direct> {
-    type Output = WriteResult;
-    type Error = beam::Error;
-
-    fn populate_display_data(&self, builder: &mut DisplayDataBuilder) {
-        self.config.options.populate_display_data(builder);
-    }
-
-    /// Fails if the options are invalid, the write has two routing settings, or the options
-    /// set a triggering frequency for a bounded input.
-    fn try_expand(self, input: &PCollection<T>) -> beam::Result<WriteResult> {
-        self.try_expand_ref(input)
-    }
-}
-
-/// An expansion error is a construction error: [`Pipeline::validate`] returns it, so the
-/// pipeline does not run. Use `try_apply` to get the error as a value.
-///
-/// [`Pipeline::validate`]: beam::pipeline::Pipeline::validate
-impl<T: BeamRow + DefaultCoder> PTransform<PCollection<T>> for Write<T, Direct> {
+impl<K: DefaultCoder> PTransform<PCollection<(K, Row)>> for WriteRows<Keyed<K>> {
     type Output = WriteResult;
 
     fn populate_display_data(&self, builder: &mut DisplayDataBuilder) {
         TryPTransform::populate_display_data(self, builder);
     }
 
-    fn expand(self, input: &PCollection<T>) -> WriteResult {
-        self.try_expand_ref(input)
-            .unwrap_or_else(|e| invalid_write(input.pipeline(), &T::beam_schema(), e))
+    fn expand(self, input: &PCollection<(K, Row)>) -> WriteResult {
+        self.try_expand_ref(input).unwrap_or_else(|e| {
+            let schema =
+                kv_value_row_schema(input).unwrap_or_else(|| Arc::new(Schema::new(Vec::new())));
+            invalid_write(input.pipeline(), schema, true, e)
+        })
     }
 }
