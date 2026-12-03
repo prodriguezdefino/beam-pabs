@@ -174,6 +174,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "apache-beam-benchmark-bigquery"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "apache-beam-benchmark-io",
+ "clap",
+ "serde",
+ "tokio",
+]
+
+[[package]]
+name = "apache-beam-benchmark-bigtable"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "apache-beam-benchmark-io",
+ "clap",
+ "serde",
+ "tokio",
+]
+
+[[package]]
+name = "apache-beam-benchmark-io"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "clap",
+ "serde",
+]
+
+[[package]]
+name = "apache-beam-benchmark-kafka"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "apache-beam-benchmark-io",
+ "clap",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "apache-beam-core"
 version = "2.79.0-SNAPSHOT"
 dependencies = [
@@ -376,20 +418,52 @@ dependencies = [
  "apache-beam-core",
  "apache-beam-external",
  "apache-beam-gcp-core",
+ "apache-beam-io-arrow",
  "apache-beam-io-file",
+ "apache-beam-io-gcp-googleapis",
  "apache-beam-model",
  "apache-beam-test-utils",
+ "base64 0.23.1",
  "bytes",
+ "chrono",
  "clap",
+ "criterion",
  "futures",
  "google-cloud-auth",
+ "google-cloud-bigquery",
+ "google-cloud-bigquery-v2",
  "google-cloud-gax",
+ "google-cloud-gax-internal",
  "google-cloud-secretmanager-v1",
  "google-cloud-storage",
+ "google-cloud-wkt",
  "inventory",
+ "prost",
  "serde",
  "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-prost",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "apache-beam-io-gcp-expansion-service"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "apache-beam-expansion",
+ "bytes",
+ "tokio",
+]
+
+[[package]]
+name = "apache-beam-io-gcp-googleapis"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "prost",
+ "tonic-prost-build",
 ]
 
 [[package]]
@@ -429,6 +503,18 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "ureq",
+]
+
+[[package]]
+name = "apache-beam-io-kafka-expansion-service"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "apache-beam-expansion",
+ "apache-beam-test-utils",
+ "prost",
+ "prost-types",
+ "tokio",
 ]
 
 [[package]]
@@ -569,6 +655,33 @@ dependencies = [
  "tonic",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "apache-beam-runner-tests"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "apache-beam-expansion",
+ "apache-beam-external",
+ "apache-beam-fluent",
+ "apache-beam-harness",
+ "apache-beam-model",
+ "apache-beam-runner-prism",
+ "clap",
+ "google-cloud-bigquery",
+ "google-cloud-bigquery-v2",
+ "google-cloud-gax",
+ "inventory",
+ "prost",
+ "rust_decimal",
+ "serde",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-prost",
+ "tracing",
 ]
 
 [[package]]
@@ -1755,6 +1868,72 @@ dependencies = [
  "time",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "google-cloud-bigquery"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e78c988c66c8cb41a3492452eb616cfeb1344f5234045c89ff63eae1af07f1c5"
+dependencies = [
+ "arc-swap",
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
+ "google-cloud-auth",
+ "google-cloud-bigquery-derive",
+ "google-cloud-bigquery-v2",
+ "google-cloud-gax",
+ "google-cloud-gax-internal",
+ "google-cloud-rpc",
+ "google-cloud-type",
+ "google-cloud-wkt",
+ "http",
+ "prost",
+ "prost-types",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-stream",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "google-cloud-bigquery-derive"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "103dea01e5f9ef39edc65f76d82619cdb2ffcd4a9e2535e39155a48367b8725f"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
+]
+
+[[package]]
+name = "google-cloud-bigquery-v2"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f18fee7e5c3802602ab71c10da5e9ffdedc1f4fcc49b4f9bdaac99c807769442"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "google-cloud-gax",
+ "google-cloud-gax-internal",
+ "google-cloud-lro",
+ "google-cloud-type",
+ "google-cloud-wkt",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

@@ -33,6 +33,7 @@ members = [
     "beam/io/proto",
     "beam/io/json",
     "beam/io/kafka",
+    "beam/io/kafka/expansion-service",
     "beam/io/tfrecord",
     "beam/test-utils",
     "beam/harness",
