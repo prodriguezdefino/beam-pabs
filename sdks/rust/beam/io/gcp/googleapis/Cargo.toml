@@ -40,9 +40,9 @@ prost = { workspace = true }
 [build-dependencies]
 tonic-prost-build = { workspace = true }
 
-# Only the code that the build script writes to `OUT_DIR` uses prost, and cargo-machete does
+# Only the code that the build script writes to `OUT_DIR` uses prost, and cargo-shear does
 # not scan it.
-[package.metadata.cargo-machete]
+[package.metadata.cargo-shear]
 ignored = ["prost"]
 
 [lints]
