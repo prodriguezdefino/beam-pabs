@@ -21,6 +21,7 @@
 
 mod args;
 mod avro;
+mod bigquery;
 mod error;
 mod monitor;
 mod perf;
@@ -34,6 +35,7 @@ mod watch;
 
 pub use self::args::NexmarkArgs;
 pub use self::avro::{AVRO_AUCTION_FILES, AVRO_BID_FILES, AVRO_EVENT_FILES, AVRO_PERSON_FILES};
+pub use self::bigquery::{RunInfo, SummaryRow, build_summary_pipeline, summary_rows};
 pub use self::error::LauncherError;
 pub use self::monitor::{
     BYTES, ELEMENTS, EVENT_TIMESTAMP_MS, EVENTS, METRIC_NAMESPACE, Monitor, PROCESSING_TIME_MS,

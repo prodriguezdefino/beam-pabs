@@ -53,7 +53,7 @@ name = "queries_streaming"
 path = "tests/queries_streaming/main.rs"
 
 [dependencies]
-beam = { workspace = true, features = ["prism", "dataflow", "gcp-gcs", "gcp-pubsub", "avro", "testing", "mimalloc"] }
+beam = { workspace = true, features = ["prism", "dataflow", "gcp-gcs", "gcp-pubsub", "gcp-bigquery", "avro", "testing", "mimalloc"] }
 chrono = { workspace = true }
 clap = { workspace = true }
 futures = { workspace = true }

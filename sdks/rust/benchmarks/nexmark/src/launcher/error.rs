@@ -40,6 +40,8 @@ pub enum LauncherError {
     NeedsStreaming(SourceType),
     /// The expansion service could not expand a cross-language transform.
     Expansion(ExpansionError),
+    /// A transform rejected its configuration when it expanded.
+    Transform(beam::Error),
     /// Updating or snapshotting `PipelineOptions` failed.
     Options(OptionsError),
     /// Runner execution failed.
@@ -50,7 +52,9 @@ pub enum LauncherError {
     Correctness(String),
     /// The streaming monitor cancelled the job because of fatal errors or no progress.
     Stopped(String),
-    /// Option or transport deferred until Wave 4 I/O connectors land.
+    /// The rows of the BigQuery summary could not be built.
+    Summary(String),
+    /// A transport or export option requires a Wave 4 connector not yet integrated.
     Unsupported(&'static str),
 }
 
@@ -66,12 +70,14 @@ impl fmt::Display for LauncherError {
                  --pubsub_mode=PUBLISH_ONLY"
             ),
             Self::Expansion(err) => write!(f, "cross-language expansion error: {err}"),
+            Self::Transform(err) => write!(f, "transform error: {err}"),
             Self::Options(err) => write!(f, "pipeline options error: {err}"),
             Self::Runner(err) => write!(f, "pipeline execution error: {err}"),
             Self::Unsuccessful(state) => write!(f, "job ended in state {state}"),
             Self::Correctness(reason) => write!(f, "correctness check failed: {reason}"),
             Self::Stopped(reason) => write!(f, "streaming job cancelled: {reason}"),
-            Self::Unsupported(reason) => write!(f, "unsupported option: {reason}"),
+            Self::Summary(reason) => write!(f, "cannot build the BigQuery summary: {reason}"),
+            Self::Unsupported(reason) => write!(f, "unsupported in Wave 3: {reason}"),
         }
     }
 }
@@ -80,6 +86,9 @@ impl std::error::Error for LauncherError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Expansion(err) => Some(err),
+            Self::Transform(err) => err
+                .source()
+                .map(|source| source as &(dyn std::error::Error + 'static)),
             Self::Options(err) => Some(err),
             Self::Runner(err) => Some(err),
             Self::MissingFlag { .. }
@@ -87,6 +96,7 @@ impl std::error::Error for LauncherError {
             | Self::Unsuccessful(_)
             | Self::Correctness(_)
             | Self::Stopped(_)
+            | Self::Summary(_)
             | Self::Unsupported(_) => None,
         }
     }
@@ -95,6 +105,12 @@ impl std::error::Error for LauncherError {
 impl From<ExpansionError> for LauncherError {
     fn from(err: ExpansionError) -> Self {
         Self::Expansion(err)
+    }
+}
+
+impl From<beam::Error> for LauncherError {
+    fn from(err: beam::Error) -> Self {
+        Self::Transform(err)
     }
 }
 
