@@ -20,6 +20,8 @@
 //! Bigtable read and write targets (tables, materialized views, authorized views) and their
 //! `x-goog-request-params` routing headers.
 
+use std::str::FromStr;
+
 use beam::metrics::{
     ApiRequest, LABEL_BIGTABLE_PROJECT_ID, LABEL_INSTANCE_ID, LABEL_TABLE_ID, Metrics,
 };
@@ -306,6 +308,27 @@ impl WriteTarget {
         }
     }
 
+    /// Resolves the name that a destination template gives. A name without `projects/`
+    /// replaces the table ID, and keeps the project, instance and view ID of `self`.
+    pub(crate) fn resolve_template(&self, name: &str) -> beam::Result<Self> {
+        if name.starts_with("projects/") {
+            return name.parse();
+        }
+        let target = match self {
+            Self::Table {
+                project, instance, ..
+            } => Self::table(project, instance, name),
+            Self::AuthorizedView {
+                project,
+                instance,
+                view,
+                ..
+            } => Self::authorized_view(project, instance, name, view),
+        };
+        target.validate()?;
+        Ok(target)
+    }
+
     /// Returns the full resource name of the target.
     pub fn resource_name(&self) -> String {
         match self {
@@ -352,6 +375,60 @@ impl WriteTarget {
             Self::Table { .. } => req.table_name = name,
             Self::AuthorizedView { .. } => req.authorized_view_name = name,
         }
+    }
+
+    /// Returns `[project, instance, table]` for Beam sink lineage.
+    pub(crate) fn lineage_segments(&self) -> [&str; 3] {
+        match self {
+            Self::Table {
+                project,
+                instance,
+                table,
+            }
+            | Self::AuthorizedView {
+                project,
+                instance,
+                table,
+                ..
+            } => [project, instance, table],
+        }
+    }
+
+    /// Returns a handle that records the calls of `method` on the target.
+    pub(crate) fn api_request(&self, method: &'static str) -> ApiRequest {
+        api_request(method, &self.resource_name(), self.lineage_segments())
+    }
+}
+
+/// Parses a full resource name: `projects/{project}/instances/{instance}/tables/{table}`, with
+/// an optional `/authorizedViews/{view}`.
+impl FromStr for WriteTarget {
+    type Err = beam::Error;
+
+    fn from_str(name: &str) -> beam::Result<Self> {
+        let parts: Vec<&str> = name.split('/').collect();
+        let target = match parts.as_slice() {
+            ["projects", project, "instances", instance, "tables", table] => {
+                Self::table(*project, *instance, *table)
+            }
+            [
+                "projects",
+                project,
+                "instances",
+                instance,
+                "tables",
+                table,
+                "authorizedViews",
+                view,
+            ] => Self::authorized_view(*project, *instance, *table, *view),
+            _ => {
+                return Err(beam::Error::msg(format!(
+                    "invalid Bigtable write target '{name}'"
+                )));
+            }
+        };
+        target.validate()?;
+        Ok(target)
     }
 }
 
