@@ -17,8 +17,10 @@
  * under the License.
  */
 
-//! Tests of the Google Cloud BigQuery connectors against an in-process fake of the Storage
-//! Read service, with a runtime.
+//! Tests of the Google Cloud BigQuery connectors against in-process fakes of the Storage Read,
+//! Storage Write and table services, with a runtime.
+
+mod common;
 
 mod read {
     mod restriction;
@@ -27,5 +29,9 @@ mod read {
 
 mod write {
     mod append;
+    mod buffered;
+    mod commit;
     mod open;
+    mod routed;
+    mod table;
 }

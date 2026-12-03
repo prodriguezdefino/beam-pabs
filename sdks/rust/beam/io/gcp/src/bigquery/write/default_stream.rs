@@ -59,15 +59,12 @@ use crate::bigquery::table::{api_request, record_sink_lineage};
 use crate::runtime::{block_on_async, client_runtime};
 
 /// The largest number of default stream writers that a routed sink keeps.
-#[expect(dead_code, reason = "used in 56-2b")]
 const MAX_CACHED_WRITERS: u64 = 256;
 
 /// How long a routed sink keeps the writer of a table that no bundle writes to.
-#[expect(dead_code, reason = "used in 56-2b")]
 const WRITER_IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// How long a routed sink keeps the writer of a table at most.
-#[expect(dead_code, reason = "used in 56-2b")]
 const WRITER_LIFETIME: Duration = Duration::from_secs(60 * 60);
 
 /// The encoder and the default stream writer of one table.
@@ -141,7 +138,6 @@ impl<C: WriteCodec<T>, T: 'static> DefaultBuffer<C, T> {
         Ok(())
     }
 
-    #[expect(dead_code, reason = "used in 56-2b")]
     fn buffered_bytes(&self) -> usize {
         self.rows.buffered_bytes()
     }
@@ -389,7 +385,6 @@ impl<C: WriteCodec<T>, T: DefaultCoder> DoFn for WriteDefaultFn<C, T> {
 ///
 /// The writers stay open across bundles, so a table opens its writer once and not once for
 /// each bundle. The copies of the step share the writers.
-#[expect(dead_code, reason = "used in 56-2b")]
 pub(super) struct DefaultStreamSink<C, T> {
     tables: TableLoader,
     codec: C,
@@ -400,7 +395,6 @@ pub(super) struct DefaultStreamSink<C, T> {
 }
 
 impl<C, T> DefaultStreamSink<C, T> {
-    #[expect(dead_code, reason = "used in 56-2b")]
     pub(super) fn new(
         tables: TableLoader,
         codec: C,
@@ -423,7 +417,6 @@ impl<C, T> DefaultStreamSink<C, T> {
 }
 
 /// The buffer of one table in one bundle, on the shared writer of the table.
-#[expect(dead_code, reason = "used in 56-2b")]
 pub(super) struct DefaultStreamWriter<C, T> {
     buffer: DefaultBuffer<C, T>,
 }

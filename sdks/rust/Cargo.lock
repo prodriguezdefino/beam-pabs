@@ -348,6 +348,7 @@ dependencies = [
  "apache-beam-gcp-core",
  "apache-beam-io-arrow",
  "apache-beam-io-file",
+ "apache-beam-io-gcp-googleapis",
  "apache-beam-model",
  "apache-beam-test-utils",
  "arrow-ipc",
