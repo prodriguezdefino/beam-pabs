@@ -22,7 +22,8 @@
 //! The connector reads and writes Kafka in the Rust worker. [`Read`] reads the records of a
 //! topic, and [`Write`] writes elements to a topic. [`codec`] maps record values to elements
 //! and back. [`client`] holds the connection to a cluster, and [`auth`] the Google
-//! authentication of Google Cloud Managed Service for Apache Kafka.
+//! authentication of Google Cloud Managed Service for Apache Kafka. The Kafka expansion
+//! service serves the connector to Python, Java and Go pipelines.
 //!
 //! Pipelines use the crate as `beam::io::kafka` with the facade feature `kafka`. For a feature
 //! that the connector does not have, use the Kafka transforms of the Managed API
