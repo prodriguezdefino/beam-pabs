@@ -27,10 +27,16 @@ mod clients;
 pub mod read;
 pub mod schema;
 pub mod table;
+#[doc(hidden)]
+pub mod write;
 
 pub use read::{
     ArrowCompression, QueryPriority, Read, ReadOptions, ReadRows, ReadRowsWithFailures,
     ReadWithFailures, read_failure_schema,
+};
+pub use write::{
+    CreateDisposition, Semantics, Write, WriteDisposition, WriteOptions, WriteRows,
+    write_failure_schema,
 };
 
 /// Metric namespace of the BigQuery connector.
