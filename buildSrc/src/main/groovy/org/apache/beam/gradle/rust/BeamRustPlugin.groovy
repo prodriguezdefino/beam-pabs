@@ -20,6 +20,7 @@ package org.apache.beam.gradle.rust
 import groovy.transform.CompileStatic
 import org.apache.beam.gradle.BeamModulePlugin
 import org.apache.beam.gradle.rust.benchmark.RustBenchmarkTasks
+import org.apache.beam.gradle.rust.benchmark.RustNexmarkTasks
 import org.apache.beam.gradle.rust.benchmark.RustProfilingTasks
 import org.apache.beam.gradle.rust.benchmark.io.RustIoBenchmarkSupport
 import org.apache.beam.gradle.rust.workspace.RustLintTasks
@@ -72,6 +73,7 @@ class BeamRustPlugin implements Plugin<Project> {
     RustQualityTasks.register(containers)
     RustProfilingTasks.register(config)
     RustBenchmarkTasks benchmarks = RustBenchmarkTasks.register(dataflow)
+    RustNexmarkTasks.register(containers, benchmarks)
     RustIoBenchmarkSupport.register(benchmarks, xlang, ioTasks)
 
     project.tasks.named('build').configure { Task task -> task.dependsOn('buildWorkspace') }
