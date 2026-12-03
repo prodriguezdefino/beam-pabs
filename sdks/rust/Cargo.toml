@@ -48,6 +48,7 @@ members = [
     "benchmarks/nexmark",
     "benchmarks/watermark_latency",
     "benchmarks/io/support",
+    "benchmarks/io/bigquery/rust",
     "benchmarks/io/bigtable/rust",
 ]
 
