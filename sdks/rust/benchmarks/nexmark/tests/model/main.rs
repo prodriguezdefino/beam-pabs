@@ -19,3 +19,10 @@
 
 mod coders;
 mod config;
+mod knobs;
+mod launcher;
+mod perf;
+mod rows;
+mod stop;
+mod transport;
+mod watch;
