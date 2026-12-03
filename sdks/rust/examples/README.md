@@ -19,7 +19,7 @@
 
 # Rust SDK Examples
 
-Each example below is a standalone crate under `sdks/rust/examples/`. The Cargo package name matches the directory name. Run each example on the portable Prism runner.
+Each example below is a standalone crate under `sdks/rust/examples/`. The Cargo package name matches the directory name. Run each example on the portable Prism runner or submit it to Google Cloud Dataflow. A Dataflow launch needs a worker container image. Set it with `-PsdkContainerImage` or with `sdkContainerImage` in `sdks/rust/.local/sdk.properties`.
 
 The Gradle launch tasks run `cargo run --release -p <example> -- <runner flags> <extraArgs>` (see [`RustPrismTasks.groovy`](../../../buildSrc/src/main/groovy/org/apache/beam/gradle/rust/runner/RustPrismTasks.groovy) and [`RustDataflowTasks.groovy`](../../../buildSrc/src/main/groovy/org/apache/beam/gradle/rust/runner/RustDataflowTasks.groovy)):
 
@@ -28,7 +28,7 @@ The Gradle launch tasks run `cargo run --release -p <example> -- <runner flags> 
 - `-PexampleFeatures=<features>` passes `--features` to `cargo run`.
 - `:sdks:rust:prism` runs with `--environment_type=LOOPBACK`. Add `-Pdocker` to run the workers in the SDK container instead.
 
-Unit and pipeline tests live in each example's `tests/` directory. `minimal_wordcount` and `side_inputs` have no tests:
+Unit and pipeline tests live in each example's `tests/` directory. `minimal_wordcount` has no tests:
 
 ```bash
 ./gradlew :sdks:rust:test -Ppkg=<example>
@@ -37,20 +37,24 @@ Unit and pipeline tests live in each example's `tests/` directory. `minimal_word
 | Example | Topic |
 |---|---|
 | [`minimal_wordcount`](#minimal-wordcount) | Simplest pipeline, hardcoded paths |
-| [`wordcount`](#wordcount) | Pipeline options, composite transforms |
-| [`streaming`](#streaming-continuous-ingestion-with-periodicimpulse) | `PeriodicImpulse`, fixed windows |
-| [`side_inputs`](#side-inputs--broadcast-joins) | Singleton and iterable side inputs, broadcast join |
-| [`join`](#relational-joins) | `inner_join`, `left_join`, `CoGroupByKey` |
+| [`wordcount`](#wordcount) | Pipeline options, composite transforms, metrics, pre-baked image, Flex Template |
+| [`streaming`](#streaming-continuous-ingestion-with-periodicimpulse) | `PeriodicImpulse`, fixed windows, `sum_per_key` |
+| [`side_inputs`](#side-inputs) | Singleton and iterable side inputs in a `DoFn` struct |
+| [`join`](#relational-joins) | `co_group_by_key`, inner, left, right and full outer joins |
 | [`tfidf`](#tf-idf-tfidf) | `distinct`, counts, joins, singleton side input, TFRecord of `tf.train.Example` |
 | [`gaming`](#mobile-gaming-stateful-processing--metrics) | Stateful DoFn, user metrics |
-| [`partition`, `forest`](#partition--flatten) | `Partition`, `Flatten`, recursive construction |
+| [`partition`](#multiple-outputs--flatten-partition) | Typed outputs with `#[derive(Outputs)]`, `Flatten` |
+| [`windowing`](#sliding-windows--sessions-windowing) | Sliding windows, session windows |
+| [`stateful_buffering`](#stateful-buffering-with-timers-stateful_buffering) | `BagState`, `CombiningState`, event-time and processing-time timers |
+| [`splittable_dofn`](#splittable-dofn-splittable_dofn) | `OffsetRange` restriction, initial splits, self-checkpoints |
+| [`bigquery_tornadoes`](#bigquery-tornadoes-bigquery_tornadoes) | BigQuery Storage Read and Storage Write |
+| [`bigtable_wordcount`](#bigtable-wordcount-bigtable_wordcount) | Bigtable read and write |
+| [`ouroboros`](#ouroboros-streaming-ouroboros) | Kafka or Java Pub/Sub read and write, failure outputs |
+| [`iceberg_wordcount`](#iceberg-wordcount-managed-io-iceberg_wordcount) | Managed I/O Iceberg, Managed outputs |
 | [`windowed_wordcount`](#windowed-wordcount-fixed-tumbling-windows) | Event timestamps, fixed windows |
 | [`leaderboard`](#mobile-gaming-leaderboard-triggers-speculative-panes--allowed-lateness) | Triggers, accumulation, allowed lateness |
-| [`sessions`](#user-session-analytics-dynamic-sessionization--window-merging) | Session windows |
-| [`sliding_window`](#sliding-window-moving-average-overlapping-hopping-windows) | Sliding windows |
 | [`row_schemas`](#type-driven-row-schemas--logical-types-row_schemas) | `#[derive(BeamRow)]`, generic rows, logical types |
-| [`state_conformance`](#cross-bundle-state-conformance-state_conformance) | `MapState`, `SetState`, timers |
-| [`fold_state_backed`](#fold-combinators--state-backed-iterables-fold_state_backed) | Folds, state-backed iterables |
+| [`nyc_taxi`](#nyc-taxi--rideshare-analytics-nyc_taxi) | Parquet read and write |
 | [`remote_llm_inference`](#remote-llm-inference-remote_llm_inference) | `RunInference` with Gemini, dead-letter output |
 | [`cv_onnx_classification`](#image-classification-with-onnx-runtime-cv_onnx_classification) | `RunInference` with ONNX Runtime |
 | [`text_embedding_candle`](#text-embeddings-with-candle-text_embedding_candle) | `RunInference` with Candle |
@@ -66,7 +70,7 @@ The simplest word count: it reads `gs://apache-beam-samples/shakespeare/kinglear
 
 ## WordCount
 
-Count occurrences of words from local files or Google Cloud Storage (`gs://`). Flags: `--input` (default `gs://apache-beam-samples/shakespeare/kinglear.txt`) and `--output` (default `/tmp/output.txt`):
+Count occurrences of words from local files or Google Cloud Storage (`gs://`). Flags: `--input` (default `gs://apache-beam-samples/shakespeare/kinglear.txt`) and `--output` (default `/tmp/output.txt`). The `CountWords` composite is public, and other examples reuse it:
 
 ```bash
 # Portable Prism Runner
@@ -74,39 +78,59 @@ Count occurrences of words from local files or Google Cloud Storage (`gs://`). F
 
 # Custom input/output with extraArgs
 ./gradlew :sdks:rust:prism -Pexample=wordcount -PextraArgs="--input=/path/to/input.txt --output=/tmp/counts.txt"
+
+# Google Cloud Dataflow
+./gradlew :sdks:rust:dataflow -Pexample=wordcount
 ```
+
+The example includes a [`Dockerfile`](wordcount/Dockerfile) to build an image with a pre-baked binary:
+
+```bash
+./gradlew :sdks:rust:prebakedImage -Pexample=wordcount -Pdocker-repository-root=<registry> -Ppush-containers
+./gradlew :sdks:rust:dataflow -Pexample=wordcount -PsdkContainerImage=<registry>/beam_rust_example_wordcount:<sdk version> -PworkerBinary=none
+```
+
+Add `-Pflex` to build the `flex` stage instead (`beam_rust_example_wordcount_flex`), which also holds the Flex Template launcher. [`metadata.json`](wordcount/metadata.json) describes the template parameters. See [Flex Templates](../docs/containers.md#flex-templates-experimental).
 
 ## Streaming (Continuous Ingestion with PeriodicImpulse)
 
-This pipeline generates continuous heartbeat data with `PeriodicImpulse` and splittable DoFns. It assigns elements to fixed tumbling event-time windows and aggregates window metrics. It then writes window summaries to sink files.
+This pipeline counts the ticks of a `PeriodicImpulse` in fixed event-time windows. Each tick is even or odd, and the `CountTicks` composite counts both kinds per window with `sum_per_key`.
 
-Flags: `--impulse_interval_ms` (default `500`), `--window_size_secs` (default `5`), `--limit` (number of impulses; unbounded if omitted), `--max_read_time_secs` (default `600`), and `--output` (default `/tmp/streaming_output.txt`). `--streaming` is a standard pipeline option:
+Flags: `--impulse_interval_ms` (default `500`), `--window_size_secs` (default `5`), `--limit` and `--output` (default `/tmp/streaming_output.txt`). `--limit` sets the number of ticks. Without it, the source stops after `--max_read_time_secs` (default `600`). `--streaming` is a standard pipeline option:
 
 ```bash
 # Portable Prism Runner (local streaming execution)
 ./gradlew :sdks:rust:prism \
   -Pexample=streaming \
-  -PextraArgs="--streaming --max_read_time_secs=300 --impulse_interval_ms=1000 --window_size_secs=10 --output=/tmp/streaming_output.txt"
+  -PextraArgs="--streaming --limit=20 --impulse_interval_ms=1000 --window_size_secs=10 --output=/tmp/streaming_output.txt"
+
+# Google Cloud Dataflow (Streaming Engine)
+./gradlew :sdks:rust:dataflow \
+  -Pexample=streaming \
+  -PextraArgs="--streaming --max_read_time_secs=600 --impulse_interval_ms=1000 --window_size_secs=10"
 ```
 
-## Side Inputs & Broadcast Joins
+## Side Inputs
 
-This pipeline filters Shakespeare word counts with two side inputs: a singleton side input (`as_singleton`) for minimum word length and an iterable side input (`as_iter`) for a stopword list. It then enriches counts with character roles using a shuffle-free `broadcast_left_join`:
+This pipeline counts the words of King Lear that are longer than the mean word length and are not stopwords. It computes the mean length from the words themselves and reads it as a singleton side input (`mean_globally().as_singleton()`). The stopwords are an iterable side input (`as_iter`). A registered `DoFn` struct keeps both views as fields. Flags: `--input`, `--output` (default `/tmp/side_inputs.txt`) and `--stopwords` (comma-separated):
 
 ```bash
 # Portable Prism Runner
-./gradlew :sdks:rust:prism -Pexample=side_inputs
+./gradlew :sdks:rust:prism -Pexample=side_inputs -PextraArgs="--stopwords=should,would,though"
+
+# Google Cloud Dataflow
+./gradlew :sdks:rust:dataflow -Pexample=side_inputs
 ```
 
 The `apache-beam-runner-tests` suite tests multimap side inputs (`as_multimap`).
 
 ## Relational Joins
 
-This pipeline joins user profiles with orders using keyed joins (`inner_join`, `left_join`) and groups both collections with `CoGroupByKey` over a `KeyedPCollectionTuple`. `--output` is optional:
+This pipeline joins a CSV file of users (`user_id,name`) with a CSV file of orders (`user_id,item`). The `JoinOrders` composite groups both with `co_group_by_key` and applies the inner, left, right and full outer joins. Then it merges the results with `Flatten`. `--users` and `--orders` are required. `--output` defaults to `/tmp/join.txt`:
 
 ```bash
-# Portable Prism Runner
-./gradlew :sdks:rust:prism -Pexample=join
+./gradlew :sdks:rust:prism -Pexample=join \
+  -PextraArgs="--users=/path/to/users.csv --orders=/path/to/orders.csv --output=/tmp/join.txt"
 ```
 
 ## TF-IDF (`tfidf`)
@@ -126,26 +150,149 @@ The output is a TFRecord of `tf.train.Example`s, one per document. The features 
 
 ## Mobile Gaming (Stateful Processing & Metrics)
 
-This pipeline parses gaming events from Google Cloud Storage, tracks user metrics (`Counter` and `Distribution`), and aggregates team scores. It uses a stateful DoFn with both [`ValueState`](../beam/core/src/transforms/dofn/state.rs) and [`BagState`](../beam/core/src/transforms/dofn/state.rs) to detect and award team milestones (`--threshold`, default `500`):
+This pipeline parses gaming events (`--input`, default `gs://apache-beam-samples/game/small/gaming_data.csv`) with a `Counter` and a `Distribution`. It writes two typed results with the `--output` prefix (default `/tmp/gaming`):
+
+- `<output>-totals*.txt`: the total score of each team, from `sum_per_key`.
+- `<output>-milestones*.txt`: one report each time a team total passes a multiple of `--threshold` (default `500`). A registered `StatefulDoFn` keeps the total in a [`CombiningState`](../beam/core/src/transforms/combine/state.rs) and the contributors in a [`SetState`](../beam/core/src/transforms/dofn/state/set.rs).
 
 ```bash
 # Portable Prism Runner
-./gradlew :sdks:rust:prism -Pexample=gaming -PextraArgs="--output=/tmp/gaming_output.txt"
+./gradlew :sdks:rust:prism -Pexample=gaming -PextraArgs="--output=/tmp/gaming"
+
+# Google Cloud Dataflow
+./gradlew :sdks:rust:dataflow -Pexample=gaming
 ```
 
-## Partition & Flatten
+## Multiple Outputs & Flatten (`partition`)
 
-`partition` divides student scores into three tiers with `Partition`, processes each tier, and merges the tiers with `Flatten`. `forest` builds disconnected trees of transforms recursively and flattens their leaves (`--count`, default `2`; `--depth`, default `3`):
+This pipeline reads student scores from a CSV file (`name,score`) and sends each student to one of three typed outputs: `Honours`, `Pass` or `Support`. The tiers are the variants of a `#[derive(Outputs)]` enum. The pipeline processes each tier on its own, and `Flatten` merges the tiers again. `--input` is required. `--output` defaults to `/tmp/partition.txt`:
+
+```bash
+./gradlew :sdks:rust:prism -Pexample=partition \
+  -PextraArgs="--input=/path/to/scores.csv --output=/tmp/partition.txt"
+```
+
+## Sliding Windows & Sessions (`windowing`)
+
+This pipeline reads the gaming CSV (`user,team,score,timestamp_ms`) and windows the same events in two ways:
+
+- `SlidingWindows` of `--window_minutes` (default `30`) every `--period_minutes` (default `10`). Each window gets the count, mean, min and max score of each team from one `Compose` combine function.
+- `Sessions` with a gap of `--gap_minutes` (default `5`). Each session gets the number of events of the user.
+
+Bad lines increment the `windowing/bad_lines` counter. `--output` is a prefix (default `/tmp/windowing`): the team statistics go to `<output>-teams.txt` and the sessions to `<output>-sessions.txt`:
 
 ```bash
 # Portable Prism Runner
-./gradlew :sdks:rust:prism -Pexample=partition
-./gradlew :sdks:rust:prism -Pexample=forest
+./gradlew :sdks:rust:prism -Pexample=windowing -PextraArgs="--output=/tmp/windowing"
+
+# Google Cloud Dataflow
+./gradlew :sdks:rust:dataflow -Pexample=windowing
+```
+
+## Stateful Buffering with Timers (`stateful_buffering`)
+
+This pipeline generates sensor readings at a fixed rate and buffers the values of each sensor in fixed windows. The stateful DoFn keeps the values in a `BagState` and their running sum in a `CombiningState`. The first value of a batch sets two timers: an event-time timer at the end of the window and a processing-time timeout. The timer that fires first emits the batch with its reason and clears the other timer.
+
+Flags: `--readings` (default `100`), `--per_second` (default `20`), `--sensors` (default `3`), `--window_secs` (default `2`), `--timeout_millis` (default `500`) and `--output` (default `/tmp/stateful_buffering_output.txt`):
+
+```bash
+./gradlew :sdks:rust:prism -Pexample=stateful_buffering -PextraArgs="--output=/tmp/batches.txt"
+```
+
+## Splittable DoFn (`splittable_dofn`)
+
+This pipeline reads whole text files with `fileio::Match` and `fileio::ReadMatches` and splits each text into lines with a splittable DoFn. The restriction is the `OffsetRange` of the bytes of the text. The DoFn splits it into chunks of `--chunk_bytes` (default `65536`) and claims the start offset of each line with an `OffsetRangeTracker`. After `--lines_per_call` lines (default `1000`), it returns `ProcessContinuation::Resume` (a self-checkpoint). `--input` (a path or glob) is required. `--output` defaults to `/tmp/splittable_dofn_output.txt`:
+
+```bash
+./gradlew :sdks:rust:prism -Pexample=splittable_dofn \
+  -PextraArgs="--input=/path/to/texts/*.txt --output=/tmp/lines.txt"
+```
+
+## BigQuery Tornadoes (`bigquery_tornadoes`)
+
+This pipeline reads and writes BigQuery with the Storage Read and Storage Write connectors:
+
+- Reads weather station observations with the Storage Read API (`Read<WeatherStation>`). It reads the `--input` table (default `apache-beam-testing.samples.weather_stations`) or the `--input_query` query.
+- Filters for tornado events and extracts the month.
+- Computes monthly tornado counts with the `CountTornadoes` composite.
+- Writes `(month, tornado_count)` rows to the `--output` table with the Storage Write API (`Write<TornadoCount>`). `--output` is required.
+
+```bash
+# Run with Portable Prism runner:
+./gradlew :sdks:rust:prism \
+  -Pexample=bigquery_tornadoes \
+  -PextraArgs="--output=<project>:<dataset>.tornadoes"
+
+# Run on Google Cloud Dataflow:
+./gradlew :sdks:rust:dataflow -Pexample=bigquery_tornadoes \
+  -PextraArgs="--output=<project>:<dataset>.tornadoes"
+```
+
+## Bigtable WordCount (`bigtable_wordcount`)
+
+This pipeline transfers word counts to and from Cloud Bigtable with the Bigtable connectors:
+
+- `--mode=write` (default): Counts the words of `--input` with `wordcount::CountWords`. Writes one row per word (`<column_family>:count`) with `WriteRows`.
+- `--mode=read`: Reads the table with `ReadRows`, decodes each column, and writes `word: count` lines to `--output`. `--output` is required in this mode.
+
+`--column_family` defaults to `counts`. The table and its column family must exist first:
+
+```bash
+gcloud bigtable instances tables create <table> --instance=<instance> --column-families=counts
+
+# Google Cloud Dataflow: write, then read back
+./gradlew :sdks:rust:dataflow -Pexample=bigtable_wordcount \
+  -PextraArgs="--bigtable_project=<project> --bigtable_instance=<instance> --bigtable_table=<table>"
+./gradlew :sdks:rust:dataflow -Pexample=bigtable_wordcount \
+  -PextraArgs="--bigtable_project=<project> --bigtable_instance=<instance> --bigtable_table=<table> --mode=read --output=gs://<bucket>/counts"
+```
+
+## Ouroboros (Streaming, `ouroboros`)
+
+This streaming pipeline reads from and writes to the same topic (`--loop_topic`). `--transport` selects the messaging system:
+
+- `kafka`: the Kafka read and write of `beam::io::kafka`. The read starts at the earliest offset. `--bootstrap_servers` is required, and `--group_id` is optional.
+- `pubsub`: the Java Pub/Sub SchemaTransforms (`PubsubRead`, `PubsubWrite`, RAW format). The read uses `--subscription` if it is set, else `--loop_topic`. Pass `--expansion_service` to target an existing expansion service.
+
+The pipeline adds `--num_seeds` new messages (default `1`) to the loop. Rust changes each JSON message on each pass. After `--max_cycles` passes (default `5`), a message leaves the loop. The `ouroboros` counters `seeded`, `evolved`, `ascended` and `malformed` show the progress. The job runs until you cancel it.
+
+On Kafka, the read uses `Read::with_failures`, and the write returns `WriteResult { failures }` for records that Kafka rejects. A record with no value increments `kafka_read_errors`. A record that Kafka rejects increments `kafka_write_errors`. Neither fails the bundle.
+
+```bash
+# Kafka on Google Cloud Dataflow
+./gradlew :sdks:rust:dataflow -Pexample=ouroboros \
+  -PextraArgs="--transport=kafka --bootstrap_servers=<broker>:9092 --loop_topic=<topic> --num_seeds=3 --streaming=true"
+
+# Pub/Sub on Google Cloud Dataflow
+./gradlew :sdks:rust:dataflow -Pexample=ouroboros \
+  -PextraArgs="--transport=pubsub --loop_topic=projects/<project>/topics/<topic> --subscription=projects/<project>/subscriptions/<sub> --streaming=true"
+
+# Kafka on a Google Cloud Managed Service for Apache Kafka cluster (workers need roles/managedkafka.client)
+./gradlew :sdks:rust:dataflow -Pexample=ouroboros \
+  -PextraArgs="--transport=kafka --bootstrap_servers=<bootstrap-host>:9092 --gmk --loop_topic=<topic> --num_seeds=3 --streaming=true"
+```
+
+`--gmk` applies `ReadOptions::with_google_auth()` and `WriteOptions::with_google_auth()`. They use SASL_SSL and OAUTHBEARER with the Google credentials of the worker. Run workers on a network attached to the cluster (`--network` and `--subnetwork`). Google Cloud Managed Service for Apache Kafka makes a private Cloud DNS zone. Use the `bootstrap-*` host from that zone (`gcloud dns record-sets list --zone=gmk-...`).
+
+## Iceberg WordCount (Managed I/O, `iceberg_wordcount`)
+
+This pipeline transfers word counts to and from an Apache Iceberg table. It uses `try_apply("Managed Write(ICEBERG)", ManagedWrite::new(managed::ICEBERG))` and `try_apply("Managed Read(ICEBERG)", ManagedRead::new(managed::ICEBERG))`. Both expand `beam:transform:managed:v1`:
+
+- `--mode=write` (default): Counts the words of `--input` with `wordcount::CountWords` and writes `(word, count)` rows. Iceberg creates the table from the row schema. The write expands with `with_all_outputs()`, and the pipeline logs each committed snapshot (`snapshots` output). The Iceberg write accepts `error_handling` only in its `merge-on-read` mode. This append write has no error output.
+- `--mode=read`: Reads the table back and writes `word: count` lines to `--output`. `--output` is required in this mode.
+
+`--warehouse` is required. `--table` defaults to `rust_sdk.wordcount` and `--catalog_name` to `rust_sdk`. The catalog defaults to a Hadoop catalog (`--catalog_type=hadoop`) at `--warehouse`. For another catalog, such as an Iceberg REST catalog, pass `--catalog_type`. Add one `--catalog_property=key=value` for each catalog property (endpoint, auth manager, `FileIO`, headers...). Pass `--expansion_service` to override the auto-started Java expansion service.
+
+```bash
+./gradlew :sdks:rust:dataflow -Pexample=iceberg_wordcount \
+  -PextraArgs="--warehouse=gs://<bucket>/warehouse"
+./gradlew :sdks:rust:dataflow -Pexample=iceberg_wordcount \
+  -PextraArgs="--warehouse=gs://<bucket>/warehouse --mode=read --output=gs://<bucket>/iceberg_counts"
 ```
 
 ## Windowed WordCount (Fixed Tumbling Windows)
 
-This pipeline demonstrates fixed event-time windowing with custom event timestamps and formatted window boundaries. `--window_size` is in seconds (default `60`); `--base_timestamp` sets the first synthetic event time in milliseconds:
+This pipeline counts words in fixed event-time windows. It reuses `wordcount::CountWords` on windowed data. `--input` defaults to King Lear. `--window_size` is in seconds (default `60`). `--base_timestamp` sets the first synthetic event time in milliseconds:
 
 ```bash
 # Portable Prism Runner
@@ -156,31 +303,19 @@ This pipeline demonstrates fixed event-time windowing with custom event timestam
 
 ## Mobile Gaming Leaderboard (Triggers, Speculative Panes, & Allowed Lateness)
 
-This pipeline processes game activity logs with triggers and lateness:
-- Fixed team windows of `--team_window_duration` seconds (default `60`). The trigger is `Trigger::after_end_of_window()` with speculative early firings (`Trigger::after_count(--early_count)`, default `5`) and late firings for each late element (`Trigger::repeatedly(Trigger::after_count(1))`). Panes accumulate (`AccumulationMode::Accumulating`) and late data is accepted for `--allowed_lateness` seconds (default `120`).
-- Global user windows triggered after every `--user_trigger_count` score events (default `3`, `Trigger::repeatedly(Trigger::after_count(n))`).
+This pipeline parses the game events with `gaming::ParseGameEvents` and computes scores with triggers and lateness:
+
+- Team scores (`CalculateTeamScores`): fixed windows of `--team_window_duration` seconds (default `60`). The trigger is `Trigger::after_end_of_window()`. It has speculative early firings (`Trigger::after_count(--early_count)`, default `5`). It has one late firing for each late element (`Trigger::repeatedly(Trigger::after_count(1))`). Panes accumulate (`AccumulationMode::Accumulating`). The window accepts late data for `--allowed_lateness` seconds (default `120`).
+- User scores (`CalculateUserScores`): global windows. The trigger fires after every `--user_trigger_count` score events (default `3`, `Trigger::repeatedly(Trigger::after_count(n))`).
+
+The pipeline writes `<output>-team*.txt` and `<output>-user*.txt`. The `--output` prefix defaults to `/tmp/leaderboard`:
 
 ```bash
 # Portable Prism Runner
 ./gradlew :sdks:rust:prism -Pexample=leaderboard
-```
 
-## User Session Analytics (Dynamic Sessionization & Window Merging)
-
-This pipeline groups user interactions into dynamic sessions (`Sessions::with_gap_duration`) separated by an inactivity gap of `--gap_duration` seconds (default `300`). It merges overlapping windows per user key:
-
-```bash
-# Portable Prism Runner
-./gradlew :sdks:rust:prism -Pexample=sessions
-```
-
-## Sliding Window Moving Average (Overlapping Hopping Windows)
-
-This pipeline partitions time-series readings into overlapping sliding windows (`SlidingWindows::of(size).every(period)`, set by `--window_size` and `--window_period` in seconds, defaults `30` and `10`). It tracks rolling statistics: reading count, moving average, minimum, and maximum. The default input is the gaming CSV, which it reads as `user,team,score,timestamp_ms`:
-
-```bash
-# Portable Prism Runner
-./gradlew :sdks:rust:prism -Pexample=sliding_window
+# Google Cloud Dataflow
+./gradlew :sdks:rust:dataflow -Pexample=leaderboard
 ```
 
 ## Type-Driven Row Schemas & Logical Types (`row_schemas`)
@@ -188,26 +323,32 @@ This pipeline partitions time-series readings into overlapping sliding windows (
 This pipeline reads customer records from JSON lines and summarizes them globally and per subscription tier. It uses type-driven Beam Row Schemas (`#[derive(BeamRow)]` and `#[derive(BeamEnum)]`), including the generic `KeyedSummary<K, V>` row. The records have nested structs, string-backed unit enums, decimals (`rust_decimal::Decimal`), dates (`chrono::NaiveDate`), UTC microsecond timestamps (`chrono::DateTime<Utc>`) and millisecond instants (`beam::Instant`). `SummarizeAccounts` combines all customers in one pass with `Compose(...).map_output`, and `SummarizeByTier` groups them into `KeyedSummary<SubscriptionTier, FinancialSummary>` rows. [`main.rs`](row_schemas/src/main.rs) shows a sample input line. `--input` is required. `--output` defaults to `/tmp/row_schemas.txt`:
 
 ```bash
-# Portable Prism Runner (zero network, self-contained)
-./gradlew :sdks:rust:prism -Pexample=row_schemas
+./gradlew :sdks:rust:prism -Pexample=row_schemas \
+  -PextraArgs="--input=/path/to/customers.jsonl --output=/tmp/row_schemas.txt"
 ```
 
-## Cross-Bundle State Conformance (`state_conformance`)
+## NYC Taxi & Rideshare Analytics (`nyc_taxi`)
 
-This pipeline verifies that `MapState` and `SetState` mutations (`clear`, `remove` of a present or absent key) persist across bundles. Event-time timers stage seed, mutate, and verify operations in separate bundles. Each key reports `MATCH` or `DIVERGENCE` against the Beam model (`--strict` fails the pipeline instead):
+This pipeline processes columnar data in Apache Parquet datasets. It shows:
+
+- Splittable Parquet reading with column projection, with `beam::io::parquet::parquetio::Read::<NycTripRecord>`.
+- Type-driven schemas derived with `#[derive(BeamRow)]`.
+- Key extraction that maps TLC license numbers to service providers (Uber, Lyft, Via, Juno) and day of week.
+- One keyed `Compose` combine (`SummarizeTrips`) that the runner can lift. It computes revenue, driver earnings, trip miles, duration, averages, and speeds.
+- Sharded Parquet writing of `DailyServiceSummary` rows with ZSTD compression. The write uses `beam::io::parquet::parquetio::Write::<DailyServiceSummary>`.
+
+`--output` is required. `--input` defaults to `gs://apache-beam-samples/nyc_trip/parquet/fhvhv_tripdata_2023-02.parquet`:
 
 ```bash
-# Portable Prism Runner
-./gradlew :sdks:rust:prism -Pexample=state_conformance
-```
+# Portable Prism Runner (reading from public GCS sample or local file)
+./gradlew :sdks:rust:prism \
+  -Pexample=nyc_taxi \
+  -PextraArgs="--output=/tmp/nyc_taxi_stats"
 
-## Fold Combinators & State-Backed Iterables (`fold_state_backed`)
-
-This pipeline contrasts a combiner-backed fold (`fold_per_key` with combiner lifting) against a `GroupByKey`-backed fold (`fold_values` sequential reduction over grouped iterables). It exercises runner continuation tokens and lazy paging over the Fn API State channel (`beam:coder:state_backed_iterable:v1`) under skewed hot keys (`--num_elements`, default `50000`; `--payload_bytes`, default `128`), validating numerical parity against Gauss's summation formula:
-
-```bash
-# Portable Prism Runner
-./gradlew :sdks:rust:prism -Pexample=fold_state_backed
+# Google Cloud Dataflow
+./gradlew :sdks:rust:dataflow \
+  -Pexample=nyc_taxi \
+  -PextraArgs="--output=gs://<YOUR_BUCKET>/output/nyc_taxi_stats"
 ```
 
 ## Machine Learning Inference
@@ -241,11 +382,13 @@ Reads a manifest of image paths (`--input`, default `gs://apache-beam-ml/testing
   -PextraArgs="--model_path=/path/to/mobilenet_v2_torchvision.onnx --dylib_path=/path/to/libonnxruntime.dylib"
 ```
 
-The [`Dockerfile`](cv_onnx_classification/Dockerfile) builds a self-contained CUDA worker image with ONNX Runtime GPU. Build it from the repository root (`docker build -f sdks/rust/examples/cv_onnx_classification/Dockerfile .`).
+The [`Dockerfile`](cv_onnx_classification/Dockerfile) builds a self-contained CUDA worker image with ONNX Runtime GPU. Build it from the repository root (`docker build -f sdks/rust/examples/cv_onnx_classification/Dockerfile .`). It is not a `prebakedImage` layout.
+
+`--inference_accelerator` puts an accelerator resource hint on `RunInference` only, for example `--inference_accelerator="type:nvidia-tesla-t4;count:1;install-nvidia-driver"` with `--device=cuda`. On Dataflow, the image reads then run on CPU workers that autoscale with the backlog. Only the inference stage gets GPU workers. Do not also set the `worker_accelerator` service option: it puts a GPU on every worker.
 
 ### Text Embeddings with Candle (`text_embedding_candle`)
 
-Embeds text lines (`--input`, default `gs://apache-beam-ml/testing/inputs/sentences_50k.txt`) with `sentence-transformers/all-MiniLM-L6-v2` and `BertEmbeddingModelHandler`. Writes sharded `*.jsonl` files to `--output` (default `/tmp/candle_embeddings`). Model artifacts come from `--weights_path`, `--config_path`, and `--tokenizer_path`, which are required. They are the `model.safetensors`, `config.json` and `tokenizer.json` files of the model on the Hugging Face Hub. `CandleDeviceOptions` adds `--device` (`cpu`, `cuda`, `metal`), `--device_id`, and `--allow_cpu_fallback`. GPU devices need the `cuda` or `metal` crate feature:
+Embeds text lines (`--input`, default `gs://apache-beam-ml/testing/inputs/sentences_50k.txt`) with `sentence-transformers/all-MiniLM-L6-v2` and `BertEmbeddingModelHandler`. Writes sharded `*.jsonl` files to `--output` (default `/tmp/candle_embeddings`). Texts that fail to embed go to `--dlq_output` (default `/tmp/candle_failures.txt`). The required flags `--weights_path`, `--config_path` and `--tokenizer_path` give the model artifacts (`model.safetensors`, `config.json`, `tokenizer.json` from Hugging Face Hub). Optional flags tune batching and sequence length (`--model_name`, `--min_batch_size`, `--max_batch_size`, `--model_batch_size`, `--max_seq_len`). `CandleDeviceOptions` adds `--device` (`cpu`, `cuda`, `metal`), `--device_id`, and `--allow_cpu_fallback`. GPU devices need the `cuda` or `metal` crate feature:
 
 ```bash
 ./gradlew :sdks:rust:prism -Pexample=text_embedding_candle \
@@ -262,19 +405,19 @@ Build these two CUDA images on an amd64 host. On Apple Silicon, Docker emulates 
 
 ### Table Row Inference (`table_row_inference`)
 
-This pipeline runs tabular feature extraction and batch model inference on tabular data.
+This pipeline runs batch model inference on tabular data.
 
 | Step | Operation |
 |---|---|
 | Read | `apply("ReadLines", textio::Read::new(--input))`, then `reshuffle` |
-| Expand | `FlatMap([line] * --input_expand_factor)` when > 1 |
-| Parse | `serde_json` into `TableRow`; bad lines go to `--dlq_output` |
+| Expand | `flat_map` that repeats each line `--input_expand_factor` times, when > 1 |
+| Parse | `try_map` into `TableRow`; bad lines go to `--dlq_output` |
 | Features | `feature1`..`feature5` as `[f32; 5]` (`TableRow::features`) |
 | Batch | `RunInference` `--min_batch_size`..`--max_batch_size` (1..10000), flushed per bundle |
 | Model | ONNX export of tabular classifier, ONNX Runtime CPU |
 | Output | Serialized lines with prediction and model ID to `<output>.jsonl` |
 
-The pipeline writes results to JSONL files (one file, or `--num_shards` shards). Lines that are not valid rows go to `--dlq_output` (default `/tmp/table_row_failures.txt`).
+The pipeline writes results to JSONL files at `--output` (default `/tmp/table_row_predictions`, one file or `--num_shards` shards). Lines that are not valid rows go to `--dlq_output` (default `/tmp/table_row_failures.txt`).
 
 Inputs:
 
@@ -307,6 +450,17 @@ Other flags:
 - `--num_shards` (default `0`, a single file).
 - The `OnnxDeviceOptions` flags `--device`, `--device_id` and `--allow_cpu_fallback`.
 
+Dataflow workers also need ONNX Runtime. The [`Dockerfile`](table_row_inference/Dockerfile) puts the CPU build and the pipeline binary into an image and sets `ORT_DYLIB_PATH`:
+
+```bash
+./gradlew :sdks:rust:prebakedImage -Pexample=table_row_inference \
+  -Pdocker-repository-root=us-central1-docker.pkg.dev/<project>/<repo> -Ppush-containers
+./gradlew :sdks:rust:dataflow -Pexample=table_row_inference \
+  -PsdkContainerImage=us-central1-docker.pkg.dev/<project>/<repo>/beam_rust_example_table_row_inference:<sdk version> \
+  -PworkerBinary=none -PworkerMachineType=n1-standard-4 -PnumWorkers=10 -PmaxNumWorkers=10 \
+  "-PextraArgs=--input_expand_factor=100 --model_path=gs://<bucket>/models/table_row_rf.onnx --output=gs://<bucket>/output/rs_table_rows"
+```
+
 The ignored test runs the whole pipeline with ONNX Runtime and compares it with the Python output for the fixture rows:
 
 ```bash
@@ -317,4 +471,4 @@ ORT_DYLIB_PATH=/path/to/libonnxruntime.dylib TABLE_ROW_ONNX_MODEL=/path/to/table
 
 ## Building worker binaries
 
-Running in Docker requires a Linux build of the pipeline binary. See [Running Rust Pipelines](../docs/runners.md#building-linux-worker-binaries).
+A job on Dataflow or Docker needs a Linux build of the pipeline binary. See [Running Rust Pipelines](../docs/runners.md#building-linux-worker-binaries).
