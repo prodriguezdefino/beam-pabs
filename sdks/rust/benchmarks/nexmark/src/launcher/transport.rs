@@ -19,9 +19,10 @@
 
 //! Event and result exchange through Cloud Pub/Sub and Apache Kafka.
 //!
-//! The transforms are cross-language: the graph build calls a Java expansion service. Events
-//! travel as [`EventCoder`] bytes, the wire format of the Java Nexmark `Event.CODER`. Results
-//! travel as UTF-8 text, the `{:?}` form that the text sink also writes.
+//! The Pub/Sub transforms are cross-language: the graph build calls a Java expansion service.
+//! The Kafka transforms are the Kafka connector of the Rust SDK. Events travel as
+//! [`EventCoder`] bytes, the wire format of the Java Nexmark `Event.CODER`. Results travel as
+//! UTF-8 text, the `{:?}` form that the text sink also writes.
 
 use std::fmt::Debug;
 use std::sync::Once;
@@ -31,6 +32,7 @@ use beam::coders::{Coder, CoderError, Context, DefaultCoder};
 use beam::io::gcp::pubsub::{
     self, PubsubFormat, PubsubRead, PubsubSource, PubsubWrite, PubsubWriteFormat,
 };
+use beam::io::kafka::{Read, ReadOptions, StartOffset, Write, WriteOptions};
 use beam::metrics::Metrics;
 use beam::prelude::*;
 use beam::transforms::WithTimestamps;
@@ -119,14 +121,26 @@ fn pubsub_payload(row: &Row) -> Option<&[u8]> {
     row.get_bytes("payload").ok().flatten()
 }
 
-/// Kafka reads are deferred until `apache-beam-io-kafka` lands in Wave 4.
+/// Reads events from `--kafka_topic`, from the earliest offset.
+///
+/// The record timestamp is the time of the publisher, so each event gets its own `date_time`
+/// as timestamp.
 pub(super) fn read_kafka_events(
-    _pipeline: &Pipeline,
-    _args: &NexmarkArgs,
+    pipeline: &Pipeline,
+    args: &NexmarkArgs,
 ) -> Result<PCollection<Event>, LauncherError> {
-    Err(LauncherError::Unsupported(
-        "Kafka transport requires kafka (Wave 4)",
-    ))
+    let (servers, topic) = kafka_target(args, args.kafka_topic.as_deref(), "--kafka_topic")?;
+    let options = ReadOptions::new(servers, topic).with_start_offset(StartOffset::Earliest);
+    let options = if args.google_managed_kafka_auth {
+        options.with_google_auth()
+    } else {
+        options
+    };
+    let values = pipeline.try_apply("ReadKafkaEvents", Read::new(options))?;
+    let events = decode_each(&values, "DecodeKafkaEvents", |value: Vec<u8>| {
+        decode_event(&value).map_err(|err| err.to_string())
+    });
+    Ok(with_event_time_from_data(&events))
 }
 
 /// Publishes `events` to `--pubsub_topic`, with the ID and, unless
@@ -150,14 +164,17 @@ pub(super) fn write_pubsub_events(
     Ok(())
 }
 
-/// Kafka writes are deferred until `apache-beam-io-kafka` lands in Wave 4.
+/// Writes `events` to `--kafka_topic`.
 pub(super) fn write_kafka_events(
-    _events: &PCollection<Event>,
-    _args: &NexmarkArgs,
+    events: &PCollection<Event>,
+    args: &NexmarkArgs,
 ) -> Result<(), LauncherError> {
-    Err(LauncherError::Unsupported(
-        "Kafka transport requires kafka (Wave 4)",
-    ))
+    let (servers, topic) = kafka_target(args, args.kafka_topic.as_deref(), "--kafka_topic")?;
+    let payloads = events.par_do_fn("EncodeEvents", |event: Event, ctx| {
+        ctx.emit(encode_event(&event)?)
+    });
+    let _written = payloads.try_apply("WriteKafkaEvents", kafka_write(servers, topic, args))?;
+    Ok(())
 }
 
 /// Publishes the text form of each result to `--pubsub_results_topic`.
@@ -183,17 +200,24 @@ where
     Ok(())
 }
 
-/// Kafka writes are deferred until `apache-beam-io-kafka` lands in Wave 4.
+/// Writes the text form of each result to `--kafka_results_topic`.
 pub(super) fn write_kafka_results<T>(
-    _results: &PCollection<T>,
-    _args: &NexmarkArgs,
+    results: &PCollection<T>,
+    args: &NexmarkArgs,
 ) -> Result<(), LauncherError>
 where
     T: DefaultCoder + Debug + Send + Sync + 'static,
 {
-    Err(LauncherError::Unsupported(
-        "Kafka transport requires kafka (Wave 4)",
-    ))
+    let (servers, topic) = kafka_target(
+        args,
+        args.kafka_results_topic.as_deref(),
+        "--kafka_results_topic",
+    )?;
+    let payloads = results.map("FormatResults", |result: T| {
+        format!("{result:?}").into_bytes()
+    });
+    let _written = payloads.try_apply("WriteKafkaResults", kafka_write(servers, topic, args))?;
+    Ok(())
 }
 
 fn pubsub_write(topic: &str, args: &NexmarkArgs, config: &NexmarkConfig) -> PubsubWrite {
@@ -210,6 +234,31 @@ fn pubsub_write(topic: &str, args: &NexmarkArgs, config: &NexmarkConfig) -> Pubs
         args.expansion_service.as_deref(),
         PubsubWrite::with_expansion_service,
     )
+}
+
+/// The write of the payloads. The records that Kafka rejects go to the output of the write,
+/// which the benchmark drops.
+fn kafka_write(servers: &str, topic: &str, args: &NexmarkArgs) -> Write {
+    let options = WriteOptions::new(servers, topic);
+    Write::new(if args.google_managed_kafka_auth {
+        options.with_google_auth()
+    } else {
+        options
+    })
+}
+
+/// `--bootstrap_servers` and the topic of `flag`.
+fn kafka_target<'a>(
+    args: &'a NexmarkArgs,
+    topic: Option<&'a str>,
+    flag: &'static str,
+) -> Result<(&'a str, &'a str), LauncherError> {
+    let servers = require(
+        args.bootstrap_servers.as_deref(),
+        "--bootstrap_servers",
+        "Kafka",
+    )?;
+    Ok((servers, require(topic, flag, "Kafka")?))
 }
 
 /// Applies `--expansion_service` to a transform builder when the flag is set.

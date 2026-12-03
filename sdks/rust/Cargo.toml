@@ -53,6 +53,7 @@ members = [
     "benchmarks/io/support",
     "benchmarks/io/bigquery/rust",
     "benchmarks/io/bigtable/rust",
+    "benchmarks/io/kafka/rust",
 ]
 
 [workspace.package]
