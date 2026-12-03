@@ -54,8 +54,6 @@ pub enum LauncherError {
     Stopped(String),
     /// The rows of the BigQuery summary could not be built.
     Summary(String),
-    /// A transport or export option requires a Wave 4 connector not yet integrated.
-    Unsupported(&'static str),
 }
 
 impl fmt::Display for LauncherError {
@@ -77,7 +75,6 @@ impl fmt::Display for LauncherError {
             Self::Correctness(reason) => write!(f, "correctness check failed: {reason}"),
             Self::Stopped(reason) => write!(f, "streaming job cancelled: {reason}"),
             Self::Summary(reason) => write!(f, "cannot build the BigQuery summary: {reason}"),
-            Self::Unsupported(reason) => write!(f, "unsupported in Wave 3: {reason}"),
         }
     }
 }
@@ -96,8 +93,7 @@ impl std::error::Error for LauncherError {
             | Self::Unsuccessful(_)
             | Self::Correctness(_)
             | Self::Stopped(_)
-            | Self::Summary(_)
-            | Self::Unsupported(_) => None,
+            | Self::Summary(_) => None,
         }
     }
 }

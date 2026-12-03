@@ -18,7 +18,7 @@
  */
 
 //! Pub/Sub and Kafka modes: flag checks, payloads, and graphs built without an expansion
-//! service.
+//! service. The Kafka modes use the Kafka connector of the Rust SDK.
 
 use beam::io::gcp::pubsub::{URN_PUBSUB_READ, URN_PUBSUB_WRITE};
 use beam::options::PipelineOptions;
@@ -115,9 +115,34 @@ fn missing_names_and_batch_reads_are_errors() {
             "--pubsub_subscription",
         ),
         (
+            args(SourceType::Kafka, PubsubMode::Combined, SinkType::Devnull),
+            true,
+            "--bootstrap_servers",
+        ),
+        (
+            NexmarkArgs {
+                bootstrap_servers: Some("broker:9092".into()),
+                ..args(
+                    SourceType::Kafka,
+                    PubsubMode::PublishOnly,
+                    SinkType::Devnull,
+                )
+            },
+            false,
+            "--kafka_topic",
+        ),
+        (
             args(SourceType::Direct, PubsubMode::Combined, SinkType::Pubsub),
             false,
             "--pubsub_results_topic",
+        ),
+        (
+            NexmarkArgs {
+                bootstrap_servers: Some(" ".into()),
+                ..args(SourceType::Direct, PubsubMode::Combined, SinkType::Kafka)
+            },
+            false,
+            "--bootstrap_servers",
         ),
     ];
     for (args, streaming, expected_flag) in cases {
@@ -197,6 +222,53 @@ fn pubsub_query_reads_the_subscription_and_publishes_results() {
         );
         assert_eq!(write_urn, URN_PUBSUB_WRITE);
         assert_eq!(text(write, "topic").as_deref(), Some(RESULTS_TOPIC));
+    }
+}
+
+/// The unique names of the steps of `pipeline`.
+fn step_names(pipeline: &Pipeline) -> Vec<String> {
+    let components = pipeline.to_proto().components.expect("pipeline components");
+    components
+        .transforms
+        .into_values()
+        .map(|transform| transform.unique_name)
+        .collect()
+}
+
+#[test]
+fn kafka_modes_use_the_rust_read_and_write() {
+    let kafka = |mode, sink| NexmarkArgs {
+        bootstrap_servers: Some("broker:9092".into()),
+        kafka_topic: Some("events".into()),
+        kafka_results_topic: Some("results".into()),
+        ..args(SourceType::Kafka, mode, sink)
+    };
+    let has = |steps: &[String], name: &str| steps.iter().any(|step| step == name);
+
+    let publisher = build(
+        false,
+        false,
+        &kafka(PubsubMode::PublishOnly, SinkType::Devnull),
+    )
+    .expect("graph");
+    assert!(external_transforms(&publisher).is_empty());
+    let steps = step_names(&publisher);
+    assert!(has(&steps, "WriteKafkaEvents/Write"), "{steps:?}");
+
+    for auth in [false, true] {
+        let query = build(
+            true,
+            false,
+            &NexmarkArgs {
+                google_managed_kafka_auth: auth,
+                ..kafka(PubsubMode::SubscribeOnly, SinkType::Kafka)
+            },
+        )
+        .expect("graph");
+        assert!(external_transforms(&query).is_empty());
+        let steps = step_names(&query);
+        assert!(has(&steps, "ReadKafkaEvents/ReadPartitions"), "{steps:?}");
+        assert!(has(&steps, "WriteKafkaResults/Write"), "{steps:?}");
     }
 }
 
