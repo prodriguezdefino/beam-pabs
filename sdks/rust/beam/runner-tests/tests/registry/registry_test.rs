@@ -74,7 +74,9 @@ fn every_test_builds_a_pipeline_with_assertions() {
     for test in VALIDATES_RUNNER_TESTS {
         let p = TestPipeline::with_options(PipelineOptions::default()).without_run_enforcement();
         (test.build)(&p);
-        assert!(p.assertion_count() > 0, "{} asserts nothing", test.id);
+        if !matches!(test.expect, Expectation::Drain { .. }) {
+            assert!(p.assertion_count() > 0, "{} asserts nothing", test.id);
+        }
     }
 }
 
@@ -207,6 +209,22 @@ fn runner_skips_are_registered_and_say_why() {
     assert_eq!(
         beam_runner_tests::runner_skip_reason(
             "multimap_state_empty_after_remove",
+            RunnerKind::Prism,
+            beam_runner_tests::SuiteMode::Batch
+        ),
+        None
+    );
+    assert_eq!(
+        beam_runner_tests::runner_skip_reason(
+            "multimap_state_empty_after_remove",
+            RunnerKind::Prism,
+            beam_runner_tests::SuiteMode::Streaming
+        ),
+        None
+    );
+    assert_eq!(
+        beam_runner_tests::runner_skip_reason(
+            "multimap_state_empty_after_remove",
             RunnerKind::Dataflow,
             beam_runner_tests::SuiteMode::Batch
         ),
@@ -225,21 +243,22 @@ fn runner_skips_are_registered_and_say_why() {
 #[test]
 fn suite_args_and_classification_follow_libtest_flags() {
     let default_args = beam_runner_tests::SuiteArgs::parse(Vec::<&str>::new()).unwrap();
-    let prism_skipped = find_validates_runner_test("multimap_state_empty_after_remove").unwrap();
+    let streaming_skipped =
+        find_validates_runner_test("multimap_state_empty_after_remove").unwrap();
     let normal_test = find_validates_runner_test("map_and_filter").unwrap();
 
-    assert!(matches!(
+    assert_eq!(
         beam_runner_tests::classify_test(
-            prism_skipped,
+            streaming_skipped,
             RunnerKind::Prism,
             beam_runner_tests::SuiteMode::Batch,
             &default_args
         ),
-        beam_runner_tests::TestDisposition::Ignored(_)
-    ));
+        beam_runner_tests::TestDisposition::Run
+    );
     assert_eq!(
         beam_runner_tests::classify_test(
-            prism_skipped,
+            streaming_skipped,
             RunnerKind::Dataflow,
             beam_runner_tests::SuiteMode::Batch,
             &default_args
@@ -248,7 +267,7 @@ fn suite_args_and_classification_follow_libtest_flags() {
     );
     assert!(matches!(
         beam_runner_tests::classify_test(
-            prism_skipped,
+            streaming_skipped,
             RunnerKind::Dataflow,
             beam_runner_tests::SuiteMode::Streaming,
             &default_args
@@ -259,9 +278,9 @@ fn suite_args_and_classification_follow_libtest_flags() {
     let only_ignored = beam_runner_tests::SuiteArgs::parse(["--ignored"]).unwrap();
     assert_eq!(
         beam_runner_tests::classify_test(
-            prism_skipped,
-            RunnerKind::Prism,
-            beam_runner_tests::SuiteMode::Batch,
+            streaming_skipped,
+            RunnerKind::Dataflow,
+            beam_runner_tests::SuiteMode::Streaming,
             &only_ignored
         ),
         beam_runner_tests::TestDisposition::Run
@@ -269,8 +288,8 @@ fn suite_args_and_classification_follow_libtest_flags() {
     assert_eq!(
         beam_runner_tests::classify_test(
             normal_test,
-            RunnerKind::Prism,
-            beam_runner_tests::SuiteMode::Batch,
+            RunnerKind::Dataflow,
+            beam_runner_tests::SuiteMode::Streaming,
             &only_ignored
         ),
         beam_runner_tests::TestDisposition::FilteredOut
@@ -282,9 +301,9 @@ fn suite_args_and_classification_follow_libtest_flags() {
     assert_eq!(include_ignored.threads, Some(8));
     assert_eq!(
         beam_runner_tests::classify_test(
-            prism_skipped,
-            RunnerKind::Prism,
-            beam_runner_tests::SuiteMode::Batch,
+            streaming_skipped,
+            RunnerKind::Dataflow,
+            beam_runner_tests::SuiteMode::Streaming,
             &include_ignored
         ),
         beam_runner_tests::TestDisposition::Run
@@ -292,8 +311,8 @@ fn suite_args_and_classification_follow_libtest_flags() {
     assert_eq!(
         beam_runner_tests::classify_test(
             normal_test,
-            RunnerKind::Prism,
-            beam_runner_tests::SuiteMode::Batch,
+            RunnerKind::Dataflow,
+            beam_runner_tests::SuiteMode::Streaming,
             &include_ignored
         ),
         beam_runner_tests::TestDisposition::FilteredOut

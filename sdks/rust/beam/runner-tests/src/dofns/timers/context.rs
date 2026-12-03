@@ -19,6 +19,8 @@
 
 //! Stateful DoFns whose timers use the window, a side input, an option or an alignment.
 
+use std::time::Duration;
+
 use beam::prelude::*;
 use beam::values::AnySideInput;
 
@@ -249,5 +251,57 @@ impl StatefulDoFn for EndOfGlobalWindowDoFn {
             .is_some_and(|fire| fire >= Instant::END_OF_GLOBAL_WINDOW && fire < Instant::MAX);
         let hold_ok = ctx.timestamp() == Instant::END_OF_GLOBAL_WINDOW;
         ctx.emit(("expiration".to_string(), timer_ran && fire_ok && hold_ok))
+    }
+}
+
+/// Event-time timer family of [`AlignedTimerDoFn`].
+#[derive(Timers)]
+pub enum AlignedTimer {
+    #[timer(event_time)]
+    Snap,
+}
+
+/// Sets an event-time timer with `.with_align(period).after(offset)` and emits `(3, ts)` on
+/// the element and `(42, ts)` when the timer fires.
+#[derive(Clone)]
+pub struct AlignedTimerDoFn {
+    pub period: Duration,
+    pub offset: Duration,
+}
+
+impl StatefulDoFn for AlignedTimerDoFn {
+    type Key = String;
+    type Value = i64;
+    type Out = (i64, Instant);
+    type State = ();
+    type Timer = AlignedTimer;
+
+    fn process_element(
+        &mut self,
+        _key: &Self::Key,
+        _val: Self::Value,
+        _state: &mut Self::State,
+        ctx: &mut StatefulContext<'_, Self>,
+    ) -> Result {
+        ctx.timer(AlignedTimer::Snap)
+            .with_align(self.period)
+            .after(self.offset)?;
+        let ts = ctx.timestamp();
+        ctx.emit((3, ts))
+    }
+
+    fn on_timer(
+        &mut self,
+        timer: Self::Timer,
+        _key: &Self::Key,
+        _state: &mut Self::State,
+        ctx: &mut StatefulContext<'_, Self>,
+    ) -> Result {
+        match timer {
+            AlignedTimer::Snap => {
+                let ts = ctx.timestamp();
+                ctx.emit((42, ts))
+            }
+        }
     }
 }
