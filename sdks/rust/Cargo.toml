@@ -34,6 +34,7 @@ members = [
     "beam/io/proto",
     "beam/io/json",
     "beam/io/iceberg",
+    "beam/io/iceberg/expansion-service",
     "beam/io/tfrecord",
     "beam/test-utils",
     "beam/harness",
@@ -177,6 +178,8 @@ arrow-avro = { version = "58.4.1", default-features = false, features = ["deflat
 apache-avro = { version = "0.21.0", default-features = false }
 iceberg = "0.11.0"
 iceberg-catalog-rest = "0.11.0"
+# The SQL `filter` of the Iceberg read.
+sqlparser = "0.55"
 # The trait objects of the `iceberg` storage API need `typetag`.
 typetag = "0.2"
 # The hash of the object storage layout of Iceberg tables.
