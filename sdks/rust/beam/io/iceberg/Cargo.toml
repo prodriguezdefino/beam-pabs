@@ -22,7 +22,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Native Apache Iceberg write connector for the Apache Beam Rust SDK"
+description = "Native Apache Iceberg read and write connector for the Apache Beam Rust SDK"
 
 [lints]
 workspace = true
@@ -66,5 +66,9 @@ http = { workspace = true, optional = true }
 
 [dev-dependencies]
 beam_test_utils = { workspace = true }
-serde_json = { workspace = true }
+criterion = { workspace = true }
 tempfile = { workspace = true }
+
+[[bench]]
+name = "read"
+harness = false
