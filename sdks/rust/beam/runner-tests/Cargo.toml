@@ -53,7 +53,7 @@ harness = false
 test = false
 
 [dependencies]
-beam = { workspace = true, features = ["fluent", "io-file", "gcp-gcs", "gcp-pubsub", "derive", "external", "prism", "dataflow", "testing", "parquet", "avro", "json", "tfrecord", "mimalloc"] }
+beam = { workspace = true, features = ["fluent", "io-file", "gcp-gcs", "gcp-bigquery", "gcp-bigtable", "gcp-pubsub", "derive", "external", "prism", "dataflow", "testing", "parquet", "avro", "json", "tfrecord", "mimalloc"] }
 beam_runner_prism = { workspace = true }
 beam_fluent = { workspace = true }
 beam_external = { workspace = true }
@@ -71,6 +71,11 @@ tracing = { workspace = true }
 beam_harness = { workspace = true }
 beam_model = { workspace = true }
 tonic = { workspace = true }
+tonic-prost = { workspace = true }
+tokio-stream = { workspace = true }
+google-cloud-bigquery = { workspace = true }
+google-cloud-bigquery-v2 = { workspace = true }
+google-cloud-gax = { workspace = true }
 
 [lints]
 workspace = true

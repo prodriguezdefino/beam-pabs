@@ -180,6 +180,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "apache-beam-benchmark-bigquery"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "apache-beam-benchmark-io",
+ "clap",
+ "serde",
+ "tokio",
+]
+
+[[package]]
+name = "apache-beam-benchmark-bigtable"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "apache-beam-benchmark-io",
+ "clap",
+ "serde",
+ "tokio",
+]
+
+[[package]]
+name = "apache-beam-benchmark-io"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "clap",
+ "serde",
+]
+
+[[package]]
 name = "apache-beam-core"
 version = "2.79.0-SNAPSHOT"
 dependencies = [
@@ -386,9 +417,11 @@ dependencies = [
  "apache-beam-io-gcp-googleapis",
  "apache-beam-model",
  "apache-beam-test-utils",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "clap",
+ "criterion",
  "futures",
  "google-cloud-auth",
  "google-cloud-bigquery",
@@ -407,6 +440,16 @@ dependencies = [
  "tonic-prost",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "apache-beam-io-gcp-expansion-service"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "apache-beam-expansion",
+ "bytes",
+ "tokio",
 ]
 
 [[package]]
@@ -603,13 +646,18 @@ dependencies = [
  "apache-beam-model",
  "apache-beam-runner-prism",
  "clap",
+ "google-cloud-bigquery",
+ "google-cloud-bigquery-v2",
+ "google-cloud-gax",
  "inventory",
  "prost",
  "rust_decimal",
  "serde",
  "tempfile",
  "tokio",
+ "tokio-stream",
  "tonic",
+ "tonic-prost",
  "tracing",
 ]
 

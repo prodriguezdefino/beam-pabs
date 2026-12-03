@@ -52,6 +52,7 @@ gcp-gcs = ["dep:beam_io_gcp", "beam_io_gcp/gcs", "beam_io_gcp/options", "beam_io
 # BigQuery Storage Read API reads and Storage Write API writes. They pull in arrow-rs
 # and the BigQuery clients.
 gcp-bigquery = ["dep:beam_io_gcp", "beam_io_gcp/bigquery", "beam_io_gcp/options", "beam_io_gcp/secret-manager", "beam_core/destination-cache"]
+gcp-bigtable = ["dep:beam_io_gcp", "beam_io_gcp/bigtable", "beam_io_gcp/options", "beam_io_gcp/secret-manager"]
 gcp-pubsub = ["dep:beam_io_gcp", "beam_io_gcp/pubsub", "beam_io_gcp/options", "beam_io_gcp/secret-manager", "external"]
 # Managed I/O (Iceberg, Kafka, BigQuery, JDBC, Delta Lake) through the Java expansion
 # service. On by default because the crate is small.
