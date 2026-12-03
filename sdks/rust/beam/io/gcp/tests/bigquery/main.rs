@@ -27,5 +27,14 @@ mod table;
 mod read {
     mod construction;
     mod failures;
+    mod options;
     mod restriction;
+}
+
+mod write {
+    mod buffer;
+    mod encode;
+    mod options;
+    mod projection;
+    mod schema;
 }
