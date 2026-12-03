@@ -212,7 +212,7 @@ This pipeline contrasts a combiner-backed fold (`fold_per_key` with combiner lif
 
 ## Machine Learning Inference
 
-These examples use `RunInference` from `beam::ml`.
+These examples use `RunInference` from `beam::ml`. See [Machine Learning and Vectorized Execution](../docs/accelerated-workloads.md).
 
 > [!NOTE]
 > The model and prompt files have no default location. Pass `--input` to `remote_llm_inference`, `--model_path` to `cv_onnx_classification` and `table_row_inference`, and `--weights_path`, `--config_path` and `--tokenizer_path` to `text_embedding_candle`. Each section tells how to make the files. Put them in your own bucket (`gs://<bucket>/...`) for Dataflow.
@@ -314,3 +314,7 @@ The ignored test runs the whole pipeline with ONNX Runtime and compares it with 
 ORT_DYLIB_PATH=/path/to/libonnxruntime.dylib TABLE_ROW_ONNX_MODEL=/path/to/table_row_rf.onnx \
   ./gradlew :sdks:rust:test -Ppkg=table_row_inference -PtestArgs=--ignored
 ```
+
+## Building worker binaries
+
+Running in Docker requires a Linux build of the pipeline binary. See [Running Rust Pipelines](../docs/runners.md#building-linux-worker-binaries).
