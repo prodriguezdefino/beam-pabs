@@ -35,7 +35,7 @@ import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Sequence
 
-import report
+from reporting import tables as report
 
 METRICS = [
     ("rust_cpu_s", "Rust CPU (s)", ",.2f"),
