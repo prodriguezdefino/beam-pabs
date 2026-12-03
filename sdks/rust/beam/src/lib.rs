@@ -89,7 +89,7 @@ pub mod io {
     pub use beam_io_arrow as arrow;
     #[cfg(any(feature = "gcp-gcs", feature = "gcp-pubsub"))]
     pub use beam_io_gcp as gcp;
-    /// Apache Iceberg catalog and storage: `beam::io::iceberg`.
+    /// The native Iceberg write: `beam::io::iceberg::Write` and `WriteRows`.
     #[cfg(feature = "iceberg")]
     pub use beam_io_iceberg as iceberg;
     /// Managed I/O: `beam::io::managed::ManagedRead::new(managed::ICEBERG)`.
