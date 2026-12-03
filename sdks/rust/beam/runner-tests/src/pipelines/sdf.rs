@@ -23,14 +23,15 @@
 use std::time::Duration;
 
 use beam::prelude::*;
+use beam::runners::{JobState, PipelineResult};
 use beam::testing::{TestPipeline, TestStream, passert};
-use beam::transforms::FinishBundleContext;
 use beam::transforms::sdf::{
     OffsetRange, OffsetRangeTracker, ProcessContinuation, RestrictionTracker, SplittableDoFn,
     SplittableParDo, WatermarkedTracker,
 };
-use beam::values::AnySideInput;
-use beam::windowing::{GlobalWindow, TimestampObservingWatermarkEstimator};
+use beam::transforms::{FinishBundleContext, Windowed};
+use beam::values::{AnySideInput, IsBounded};
+use beam::windowing::{GlobalWindow, SlidingWindows, TimestampObservingWatermarkEstimator};
 
 use crate::dofns::{AssignTimestampDoFn, CallOrder};
 
@@ -510,4 +511,124 @@ pub fn build_sdf_late_data(p: &TestPipeline) {
         (("late".to_string(), 1), window),
         (("late".to_string(), 2), window),
     ]);
+}
+
+const DRAIN_METRICS_NS: &str = "sdf_drain";
+const DRAIN_TRUNCATE_REMAINDER: i64 = 5;
+const DRAIN_UNBOUNDED_END: i64 = 1_000_000_000;
+
+/// Window-observing unbounded SDF that keeps a bounded remainder on drain.
+#[derive(Clone)]
+pub struct TruncatingWindowSdf;
+
+impl SplittableDoFn for TruncatingWindowSdf {
+    type In = Windowed<(String, i64)>;
+    type Out = (i64, i64);
+    type Restriction = OffsetRange;
+    type Tracker = OffsetRangeTracker;
+
+    fn boundedness(&self) -> IsBounded {
+        IsBounded::Unbounded
+    }
+
+    fn initial_restriction(&self, _element: &Self::In) -> Result<OffsetRange> {
+        Ok(OffsetRange::new(0, DRAIN_UNBOUNDED_END))
+    }
+
+    fn truncate_restriction(
+        &self,
+        _element: &Self::In,
+        restriction: &OffsetRange,
+    ) -> Option<OffsetRange> {
+        Metrics::counter(DRAIN_METRICS_NS, "truncated").inc();
+        let end = restriction
+            .start
+            .saturating_add(DRAIN_TRUNCATE_REMAINDER)
+            .min(restriction.end);
+        (restriction.start < end).then_some(OffsetRange::new(restriction.start, end))
+    }
+
+    fn create_tracker(&self, restriction: &OffsetRange) -> OffsetRangeTracker {
+        OffsetRangeTracker::new(*restriction)
+    }
+
+    fn process_element(
+        &mut self,
+        element: Self::In,
+        tracker: &OffsetRangeTracker,
+        ctx: &mut ProcessContext<'_, Self::Out>,
+    ) -> Result<ProcessContinuation> {
+        let win_start = element
+            .window
+            .interval()
+            .map_or(0, |w| w.start.as_millis() / 1_000);
+        let range = tracker.current_restriction();
+        if range.end - range.start <= DRAIN_TRUNCATE_REMAINDER {
+            let mut pos = range.start;
+            while tracker.try_claim(&pos) {
+                ctx.emit((win_start, pos))?;
+                Metrics::counter(DRAIN_METRICS_NS, "truncated_emitted").inc();
+                std::thread::sleep(Duration::from_millis(200));
+                pos += 1;
+            }
+            return Ok(ProcessContinuation::Stop);
+        }
+        let pos = range.start;
+        if tracker.try_claim(&pos) {
+            ctx.emit((win_start, pos))?;
+            Metrics::counter(DRAIN_METRICS_NS, "emitted").inc();
+        }
+        Ok(ProcessContinuation::ResumeAfter(Duration::from_secs(2)))
+    }
+}
+
+/// Runs a window-observing unbounded SDF across overlapping sliding windows so a streaming
+/// drain exercises `TRUNCATE_SIZED_RESTRICTIONS` and finishes cleanly.
+pub fn build_sdf_truncate_on_drain(p: &TestPipeline) {
+    let _ = p
+        .apply(
+            "Create",
+            Create::new(vec![("k".to_string(), (0i64, 35_000i64))]),
+        )
+        .apply("AssignTimestamp", ParDo::new(AssignTimestampDoFn))
+        .apply(
+            "SlidingWindows",
+            WindowInto::new(
+                SlidingWindows::of(Duration::from_secs(30)).every(Duration::from_secs(10)),
+            ),
+        )
+        .apply(
+            "TruncatingWindowSdf",
+            SplittableParDo::new(TruncatingWindowSdf),
+        );
+}
+
+/// Checks that `sdf_truncate_on_drain` reached `Drained` after running `truncate_restriction`
+/// and processing the truncated remainder.
+pub fn check_sdf_truncate_on_drain(result: &PipelineResult) {
+    assert_eq!(
+        result.state,
+        JobState::Drained,
+        "sdf_truncate_on_drain: expected Drained, got {}",
+        result.state
+    );
+    let truncated = result
+        .metrics
+        .as_ref()
+        .and_then(|m| m.counter(DRAIN_METRICS_NS, "truncated"))
+        .unwrap_or(0);
+    let truncated_emitted = result
+        .metrics
+        .as_ref()
+        .and_then(|m| m.counter(DRAIN_METRICS_NS, "truncated_emitted"))
+        .unwrap_or(0);
+    assert!(
+        truncated >= 1,
+        "sdf_truncate_on_drain: expected truncate_restriction to run at least once, got {truncated}"
+    );
+    assert!(
+        truncated_emitted >= DRAIN_TRUNCATE_REMAINDER,
+        "sdf_truncate_on_drain: expected at least {DRAIN_TRUNCATE_REMAINDER} truncated outputs, \
+         got {truncated_emitted}"
+    );
 }

@@ -294,3 +294,191 @@ impl StatefulDoFn for ProcessingTimerFamilyDoFn {
         }
     }
 }
+
+/// Event-time timer of [`SetAndClearEventTimeTimerDoFn`].
+#[derive(Timers)]
+pub enum SetAndClearEventTimer {
+    #[timer(event_time)]
+    Cleared,
+}
+
+/// Sets and clears an event-time timer in `process_element`. Emits `fired:<key>` if it fires.
+#[derive(Clone)]
+pub struct SetAndClearEventTimeTimerDoFn;
+
+impl StatefulDoFn for SetAndClearEventTimeTimerDoFn {
+    type Key = String;
+    type Value = i64;
+    type Out = String;
+    type State = ();
+    type Timer = SetAndClearEventTimer;
+
+    fn process_element(
+        &mut self,
+        key: &Self::Key,
+        _value: Self::Value,
+        _state: &mut Self::State,
+        ctx: &mut StatefulContext<'_, Self>,
+    ) -> Result {
+        ctx.timer(SetAndClearEventTimer::Cleared)
+            .at(Instant::from_millis(1_000))?;
+        ctx.timer(SetAndClearEventTimer::Cleared).clear()?;
+        ctx.emit(format!("processed:{key}"))
+    }
+
+    fn on_timer(
+        &mut self,
+        timer: Self::Timer,
+        key: &Self::Key,
+        _state: &mut Self::State,
+        ctx: &mut StatefulContext<'_, Self>,
+    ) -> Result {
+        match timer {
+            SetAndClearEventTimer::Cleared => ctx.emit(format!("fired:{key}")),
+        }
+    }
+}
+
+/// Event-time timers of [`ClearEventTimeTimerInTimerDoFn`].
+#[derive(Timers)]
+pub enum TwoEventTimers {
+    #[timer(event_time)]
+    First,
+    #[timer(event_time)]
+    Second,
+}
+
+/// Sets two event-time timers, and clears `Second` when `First` fires.
+#[derive(Clone)]
+pub struct ClearEventTimeTimerInTimerDoFn;
+
+impl StatefulDoFn for ClearEventTimeTimerInTimerDoFn {
+    type Key = String;
+    type Value = i64;
+    type Out = String;
+    type State = ();
+    type Timer = TwoEventTimers;
+
+    fn process_element(
+        &mut self,
+        _key: &Self::Key,
+        _value: Self::Value,
+        _state: &mut Self::State,
+        ctx: &mut StatefulContext<'_, Self>,
+    ) -> Result {
+        ctx.timer(TwoEventTimers::First)
+            .at(Instant::from_millis(1_000))?;
+        ctx.timer(TwoEventTimers::Second)
+            .at(Instant::from_millis(2_000))
+    }
+
+    fn on_timer(
+        &mut self,
+        timer: Self::Timer,
+        key: &Self::Key,
+        _state: &mut Self::State,
+        ctx: &mut StatefulContext<'_, Self>,
+    ) -> Result {
+        match timer {
+            TwoEventTimers::First => {
+                ctx.timer(TwoEventTimers::Second).clear()?;
+                ctx.emit(format!("{key}:first"))
+            }
+            TwoEventTimers::Second => ctx.emit(format!("{key}:second")),
+        }
+    }
+}
+
+/// Processing-time timer of [`SetAndClearProcessingTimeTimerDoFn`].
+#[derive(Timers)]
+pub enum SetAndClearProcessingTimer {
+    #[timer(processing_time)]
+    Cleared,
+}
+
+/// Sets and clears a processing-time timer in `process_element`.
+#[derive(Clone)]
+pub struct SetAndClearProcessingTimeTimerDoFn;
+
+impl StatefulDoFn for SetAndClearProcessingTimeTimerDoFn {
+    type Key = String;
+    type Value = i64;
+    type Out = String;
+    type State = ();
+    type Timer = SetAndClearProcessingTimer;
+
+    fn process_element(
+        &mut self,
+        key: &Self::Key,
+        _value: Self::Value,
+        _state: &mut Self::State,
+        ctx: &mut StatefulContext<'_, Self>,
+    ) -> Result {
+        ctx.timer(SetAndClearProcessingTimer::Cleared)
+            .after(Duration::from_secs(5))?;
+        ctx.timer(SetAndClearProcessingTimer::Cleared).clear()?;
+        ctx.emit(format!("processed:{key}"))
+    }
+
+    fn on_timer(
+        &mut self,
+        timer: Self::Timer,
+        key: &Self::Key,
+        _state: &mut Self::State,
+        ctx: &mut StatefulContext<'_, Self>,
+    ) -> Result {
+        match timer {
+            SetAndClearProcessingTimer::Cleared => ctx.emit(format!("fired:{key}")),
+        }
+    }
+}
+
+/// Processing-time timers of [`ClearProcessingTimeTimerInTimerDoFn`].
+#[derive(Timers)]
+pub enum TwoProcessingTimers {
+    #[timer(processing_time)]
+    First,
+    #[timer(processing_time)]
+    Second,
+}
+
+/// Sets two processing-time timers, and clears `Second` when `First` fires.
+#[derive(Clone)]
+pub struct ClearProcessingTimeTimerInTimerDoFn;
+
+impl StatefulDoFn for ClearProcessingTimeTimerInTimerDoFn {
+    type Key = String;
+    type Value = i64;
+    type Out = String;
+    type State = ();
+    type Timer = TwoProcessingTimers;
+
+    fn process_element(
+        &mut self,
+        _key: &Self::Key,
+        _value: Self::Value,
+        _state: &mut Self::State,
+        ctx: &mut StatefulContext<'_, Self>,
+    ) -> Result {
+        ctx.timer(TwoProcessingTimers::First)
+            .after(Duration::from_secs(5))?;
+        ctx.timer(TwoProcessingTimers::Second)
+            .after(Duration::from_secs(10))
+    }
+
+    fn on_timer(
+        &mut self,
+        timer: Self::Timer,
+        key: &Self::Key,
+        _state: &mut Self::State,
+        ctx: &mut StatefulContext<'_, Self>,
+    ) -> Result {
+        match timer {
+            TwoProcessingTimers::First => {
+                ctx.timer(TwoProcessingTimers::Second).clear()?;
+                ctx.emit(format!("{key}:first"))
+            }
+            TwoProcessingTimers::Second => ctx.emit(format!("{key}:second")),
+        }
+    }
+}

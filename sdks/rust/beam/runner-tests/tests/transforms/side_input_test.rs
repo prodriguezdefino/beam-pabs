@@ -18,7 +18,8 @@
  */
 
 //! Side input checks that cannot run in the ValidatesRunner registry: the graph shape of
-//! the broadcast joins, and side inputs of a `TestStream` (Prism only).
+//! the broadcast joins, side inputs of a `TestStream` (Prism only), and view checks that run
+//! only in the SDK (map duplicates, singleton defaults).
 
 use std::collections::HashSet;
 
@@ -74,6 +75,20 @@ async fn test_windowed_side_input_not_present() {
     run_pipeline(
         "windowed_side_input_not_present",
         build_windowed_side_input_not_present,
+        Expectation::Succeeds,
+        &prism_runner_from_env(),
+    )
+    .await;
+}
+
+/// Early and on-time panes of a triggered `CombinePerKey` side input materialize per window.
+///
+/// Python: `SideInputsTest.test_multi_triggered_gbk_side_input`.
+#[tokio::test]
+async fn test_test_stream_triggered_side_input() {
+    run_pipeline(
+        "test_stream_triggered_side_input",
+        build_test_stream_triggered_side_input,
         Expectation::Succeeds,
         &prism_runner_from_env(),
     )

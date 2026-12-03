@@ -28,11 +28,14 @@
 //! pipeline's closures exist only in code, so a Dataflow worker rebuilds the pipeline: the
 //! driver passes the test id as the [`ValidatesRunnerOptions::vr_test`] option.
 
+mod runner;
+mod skips;
+
+pub use runner::{Expectation, RunnerKind, SuiteRunner, run_pipeline, run_test};
+pub use skips::{RUNNER_SKIPS, RunnerSkip, SuiteMode, runner_skip_reason};
+
 use beam::options::{OptionGroupRegistration, PipelineOptionGroup};
-use beam::runners::dataflow::TestDataflowRunner;
-use beam::runners::{PipelineResult, PipelineRunner};
-use beam::testing::{TestPipeline, TestPipelineError};
-use beam_runner_prism::PrismRunner;
+use beam::testing::TestPipeline;
 use serde::{Deserialize, Serialize};
 
 use crate::pipelines::*;
@@ -75,7 +78,8 @@ validates_runner_tests! {
                 combine_globally => build_combine_globally,
                 count_globally => build_count_globally,
                 folds => build_folds,
-                group_by_key_large_iterable => build_group_by_key_large_iterable,
+                group_by_key_large_iterable => build_group_by_key_large_iterable
+                    [Expectation::Custom(check_group_by_key_large_iterable)],
                 combine_composed_accumulators => build_combine_composed_accumulators,
                 // Collection operations (Flatten, Partition, Reshuffle, Redistribute, KV).
                 flatten_many => build_flatten_many,
@@ -172,14 +176,21 @@ validates_runner_tests! {
                 bundle_finalization => build_bundle_finalization
                     [Expectation::Custom(check_bundle_finalization)],
             }
-            /// Side inputs: windowed and empty views, views of combines and flattens, nested
-            /// iterables, multi-output and stateful DoFns, timers and bundle finalization.
+            /// Side inputs: windowed and empty views, keys and entries of keyed views, views of
+            /// combines and flattens, nested iterables, multi-output and stateful DoFns, timers
+            /// and bundle finalization.
             side_inputs_more {
                 global_side_inputs_in_fixed_windows => build_global_side_inputs_in_fixed_windows,
                 side_inputs_in_dofn_and_closure => build_side_inputs_in_dofn_and_closure,
                 broadcast_joins => build_broadcast_joins,
                 windowed_multimap_side_input => build_windowed_multimap_side_input,
                 empty_multimap_side_input => build_empty_multimap_side_input,
+                multimap_entries_side_input => build_multimap_entries_side_input,
+                windowed_multimap_entries_side_input =>
+                    build_windowed_multimap_entries_side_input,
+                map_side_input => build_map_side_input,
+                windowed_map_side_input => build_windowed_map_side_input,
+                empty_map_side_input => build_empty_map_side_input,
                 combine_globally_as_singleton => build_combine_globally_as_singleton,
                 empty_flatten_side_input => build_empty_flatten_side_input,
                 nested_iterable_side_input => build_nested_iterable_side_input,
@@ -188,6 +199,7 @@ validates_runner_tests! {
                 bag_state_side_input => build_bag_state_side_input,
                 state_side_input => build_state_side_input,
                 side_input_not_ready_timer => build_side_input_not_ready_timer,
+                triggered_side_input => build_triggered_side_input,
                 bundle_finalization_with_side_input => build_bundle_finalization_with_side_input
                     [Expectation::Custom(check_bundle_finalization_with_side_input)],
             }
@@ -220,6 +232,7 @@ validates_runner_tests! {
                     build_group_into_batches_count_and_byte_limits,
                 combine_globally_empty_without_defaults =>
                     build_combine_globally_empty_without_defaults,
+                simple_combine_empty => build_simple_combine_empty,
                 schema_dofn_reads_and_writes_rows => build_schema_dofn_reads_and_writes_rows,
                 schema_dofn_writes_rows_to_tagged_outputs =>
                     build_schema_dofn_writes_rows_to_tagged_outputs,
@@ -246,14 +259,16 @@ validates_runner_tests! {
                 flatten_preserves_windowing => build_flatten_preserves_windowing,
             }
             /// Timers: after a GroupByKey, reset, timers that set each other, watermark
-            /// holds, processing-time families, global window expiration, pipeline options
-            /// and tagged output timestamps.
+            /// holds, alignment, processing-time families, global window expiration, pipeline
+            /// options and tagged output timestamps.
             timers_more {
                 gbk_then_timers => build_gbk_then_timers,
                 event_time_timer_reset => build_event_time_timer_reset,
                 timers_set_each_other => build_timers_set_each_other,
                 timer_output_hold => build_timer_output_hold,
                 processing_time_timer_output_hold => build_processing_time_timer_output_hold,
+                event_time_timer_align => build_event_time_timer_align,
+                timer_without_hold => build_timer_without_hold,
                 processing_time_timer_family => build_processing_time_timer_family,
                 on_window_expiration_global => build_on_window_expiration_global,
                 pipeline_options_in_dofn => build_pipeline_options_in_dofn,
@@ -267,6 +282,10 @@ validates_runner_tests! {
                 sdf_windowed_side_input_checkpoints => build_sdf_windowed_side_input_checkpoints,
                 sdf_tagged_outputs => build_sdf_tagged_outputs,
                 sdf_lifecycle => build_sdf_lifecycle,
+                sdf_truncate_on_drain => build_sdf_truncate_on_drain [Expectation::Drain {
+                    ready_counter: ("sdf_drain", "emitted"),
+                    check: check_sdf_truncate_on_drain,
+                }],
             }
             /// DoFn lifecycle: call order of multi-output and stateful functions.
             lifecycle_more {
@@ -300,82 +319,6 @@ validates_runner_tests! {
 /// Constructs the pipeline of one ValidatesRunner test, without running it.
 pub type BuildFn = fn(&TestPipeline);
 
-/// What running a test's pipeline must produce.
-#[derive(Clone, Copy, Debug)]
-pub enum Expectation {
-    /// The job succeeds and every `passert` assertion ran and passed.
-    Succeeds,
-    /// The job itself fails, with an error whose debug rendering contains every fragment.
-    FailsWith(&'static [&'static str]),
-    /// The run's outcome on a runner is checked by this function, which panics to fail the
-    /// test.
-    Custom(fn(RunnerKind, Result<PipelineResult, TestPipelineError>)),
-}
-
-/// The runner that runs a test. A [`Expectation::Custom`] check reads it where runners
-/// report different results, for example metrics.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RunnerKind {
-    /// The local Prism runner.
-    Prism,
-    /// Google Cloud Dataflow.
-    Dataflow,
-}
-
-/// A runner of the ValidatesRunner tests.
-pub trait SuiteRunner: PipelineRunner {
-    /// The kind of this runner.
-    const KIND: RunnerKind;
-}
-
-impl SuiteRunner for PrismRunner {
-    const KIND: RunnerKind = RunnerKind::Prism;
-}
-
-impl SuiteRunner for TestDataflowRunner {
-    const KIND: RunnerKind = RunnerKind::Dataflow;
-}
-
-impl Expectation {
-    /// Checks the outcome of running the test `id` on `runner` and panics if it is not the
-    /// expected one.
-    pub fn check(
-        &self,
-        id: &str,
-        runner: RunnerKind,
-        result: Result<PipelineResult, TestPipelineError>,
-    ) {
-        match (self, result) {
-            (Self::Succeeds, Ok(_)) => {}
-            (Self::Succeeds, Err(err)) => panic!("{id}: the pipeline should succeed: {err:?}"),
-            (Self::FailsWith(_), Ok(result)) => {
-                panic!(
-                    "{id}: the pipeline should fail, but ended in {}",
-                    result.state
-                )
-            }
-            (Self::FailsWith(fragments), Err(err)) => {
-                let message = format!("{err:?}");
-                assert!(
-                    matches!(err, TestPipelineError::Runner(_)),
-                    "{id}: the job should fail, not only the verification of its assertions: \
-                     {message}"
-                );
-                let missing: Vec<&str> = fragments
-                    .iter()
-                    .copied()
-                    .filter(|fragment| !message.contains(fragment))
-                    .collect();
-                assert!(
-                    missing.is_empty(),
-                    "{id}: the error should mention {missing:?}: {message}"
-                );
-            }
-            (Self::Custom(check), result) => check(runner, result),
-        }
-    }
-}
-
 /// One entry of the ValidatesRunner suite.
 #[derive(Clone, Copy, Debug)]
 pub struct ValidatesRunnerTest {
@@ -389,157 +332,9 @@ pub struct ValidatesRunnerTest {
     pub expect: Expectation,
 }
 
-/// Runs `test` on `runner`: builds its pipeline into a fresh [`test_pipeline`], runs it,
-/// and checks the outcome against the test's [`Expectation`].
-///
-/// [`test_pipeline`]: crate::test_pipeline
-pub async fn run_test(test: &ValidatesRunnerTest, runner: &impl SuiteRunner) {
-    run_pipeline(test.id, test.build, test.expect, runner).await;
-}
-
-/// Runs a pipeline built by `build` on `runner` and checks the outcome against `expect`,
-/// as [`run_test`] does for a registered test. `id` names it in failure messages.
-pub async fn run_pipeline<R: SuiteRunner>(
-    id: &str,
-    build: BuildFn,
-    expect: Expectation,
-    runner: &R,
-) {
-    let p = test_pipeline();
-    build(&p);
-    expect.check(id, R::KIND, p.run_with(runner).await);
-}
-
 /// Finds a registered ValidatesRunner test by its id.
 pub fn find_validates_runner_test(id: &str) -> Option<&'static ValidatesRunnerTest> {
     VALIDATES_RUNNER_TESTS.iter().find(|t| t.id == id)
-}
-
-/// Execution mode of a `ValidatesRunner` suite.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SuiteMode {
-    /// Bounded input.
-    Batch,
-    /// The runner runs the pipeline as a streaming job.
-    Streaming,
-}
-
-/// A test that `runner` skips in `modes`, and the reason.
-#[derive(Clone, Copy, Debug)]
-pub struct RunnerSkip {
-    /// The id of the skipped test.
-    pub id: &'static str,
-    /// The runner that skips it.
-    pub runner: RunnerKind,
-    /// The modes in which the runner skips it.
-    pub modes: &'static [SuiteMode],
-    /// The runner limit or bug.
-    pub reason: &'static str,
-}
-
-const BOTH: &[SuiteMode] = &[SuiteMode::Batch, SuiteMode::Streaming];
-
-/// Tests that a runner skips in batch or streaming mode because of a runner limit or bug.
-pub const RUNNER_SKIPS: &[RunnerSkip] = &[
-    RunnerSkip {
-        id: "multimap_state_empty_after_remove",
-        runner: RunnerKind::Prism,
-        modes: BOTH,
-        reason: "Prism MultimapKeysUserState still returns keys removed through MultimapUserState",
-    },
-    RunnerSkip {
-        id: "requires_time_sorted_input",
-        runner: RunnerKind::Dataflow,
-        modes: BOTH,
-        reason: "Runner V2 rejects beam:requirement:pardo:time_sorted_input:v1",
-    },
-    RunnerSkip {
-        id: "processing_time_timer",
-        runner: RunnerKind::Dataflow,
-        modes: &[SuiteMode::Batch],
-        reason: "Runner V2 batch does not fire processing-time timers",
-    },
-    RunnerSkip {
-        id: "processing_time_timer_output_hold",
-        runner: RunnerKind::Dataflow,
-        modes: &[SuiteMode::Batch],
-        reason: "Runner V2 batch does not fire processing-time timers",
-    },
-    RunnerSkip {
-        id: "processing_time_timer_family",
-        runner: RunnerKind::Dataflow,
-        modes: &[SuiteMode::Batch],
-        reason: "Runner V2 batch does not fire processing-time timers",
-    },
-    RunnerSkip {
-        id: "group_by_key_large_keys_10kb",
-        runner: RunnerKind::Dataflow,
-        modes: &[SuiteMode::Streaming],
-        reason: "Dataflow streaming does not support keys of 10 KiB or more",
-    },
-    RunnerSkip {
-        id: "group_by_key_large_keys_100kb",
-        runner: RunnerKind::Dataflow,
-        modes: &[SuiteMode::Streaming],
-        reason: "Dataflow streaming does not support keys of 10 KiB or more",
-    },
-    RunnerSkip {
-        id: "group_by_key_large_keys_1mb",
-        runner: RunnerKind::Dataflow,
-        modes: &[SuiteMode::Streaming],
-        reason: "Dataflow streaming does not support keys of 10 KiB or more",
-    },
-    RunnerSkip {
-        id: "group_by_key_large_keys_10mb",
-        runner: RunnerKind::Dataflow,
-        modes: BOTH,
-        reason: "Dataflow does not support keys of 10 MiB or more (10 KiB in streaming)",
-    },
-    RunnerSkip {
-        id: "group_by_key_large_keys_100mb",
-        runner: RunnerKind::Dataflow,
-        modes: BOTH,
-        reason: "Dataflow does not support keys of 10 MiB or more (10 KiB in streaming)",
-    },
-    RunnerSkip {
-        id: "multimap_state",
-        runner: RunnerKind::Dataflow,
-        modes: &[SuiteMode::Streaming],
-        reason: "Streaming Engine returns no values for a multimap key that only got appends",
-    },
-    RunnerSkip {
-        id: "multimap_state_clear_remove",
-        runner: RunnerKind::Dataflow,
-        modes: &[SuiteMode::Streaming],
-        reason: "Streaming Engine returns no values for a multimap key that only got appends",
-    },
-    RunnerSkip {
-        id: "multimap_state_empty_after_remove",
-        runner: RunnerKind::Dataflow,
-        modes: &[SuiteMode::Streaming],
-        reason: "Streaming Engine returns no values for a multimap key that only got appends",
-    },
-    RunnerSkip {
-        id: "rewindow_with_output_time",
-        runner: RunnerKind::Dataflow,
-        modes: &[SuiteMode::Batch],
-        reason: "Runner V2 batch ignores OutputTime::LatestInPane on GlobalWindows (apache/beam#20931)",
-    },
-    RunnerSkip {
-        id: "bundle_finalization_with_side_input",
-        runner: RunnerKind::Dataflow,
-        modes: &[SuiteMode::Streaming],
-        reason: "Streaming Engine sends FinalizeBundle only to stages that read a shuffled value \
-                 stream, and this stage reads a GroupByKey",
-    },
-];
-
-/// Returns the skip reason when `(runner, mode)` skips `id`, or `None` when it runs `id`.
-pub fn runner_skip_reason(id: &str, runner: RunnerKind, mode: SuiteMode) -> Option<&'static str> {
-    RUNNER_SKIPS
-        .iter()
-        .find(|skip| skip.id == id && skip.runner == runner && skip.modes.contains(&mode))
-        .map(|skip| skip.reason)
 }
 
 /// Pipeline options of a ValidatesRunner job. Registered, so the worker sees the driver's

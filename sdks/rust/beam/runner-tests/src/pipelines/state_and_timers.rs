@@ -197,8 +197,8 @@ pub fn build_map_and_set_state_clear(p: &TestPipeline) {
 /// runner, and that removing an absent key changes nothing.
 ///
 /// The `mutate` timer removes `alice` and `ghost` from every team. `alice` is present only in
-/// teamA, and `ghost` is never present. The `verify` timer reads each player with `get` and
-/// `contains`.
+/// teamA, and `ghost` is never present. The `verify` timer checks each player with `get`,
+/// `contains`, `keys` and `read`.
 pub fn build_map_and_set_state_remove(p: &TestPipeline) {
     let result = team_scores(p).apply(
         "RemoveAcrossBundles",
@@ -211,8 +211,8 @@ pub fn build_map_and_set_state_remove(p: &TestPipeline) {
         [
             "before:teamA|keys:alice+bob",
             "before:teamB|keys:carol",
-            "after:teamA|scores:bob=20:players:bob",
-            "after:teamB|scores:carol=30:players:carol",
+            "after:teamA|scores:bob=20:players:bob:keys:bob:members:bob",
+            "after:teamB|scores:carol=30:players:carol:keys:carol:members:carol",
         ]
         .map(String::from),
     );
