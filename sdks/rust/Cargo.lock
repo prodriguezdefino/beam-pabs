@@ -167,6 +167,7 @@ dependencies = [
  "apache-beam-io-file",
  "apache-beam-io-gcp",
  "apache-beam-io-json",
+ "apache-beam-io-kafka",
  "apache-beam-io-managed",
  "apache-beam-io-parquet",
  "apache-beam-io-proto",
@@ -229,7 +230,7 @@ dependencies = [
  "apache-beam-io-managed",
  "apache-beam-model",
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "clap",
  "inventory",
  "prost",
@@ -402,9 +403,32 @@ name = "apache-beam-io-json"
 version = "2.79.0-SNAPSHOT"
 dependencies = [
  "apache-beam-core",
- "base64 0.22.1",
+ "base64 0.23.1",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "apache-beam-io-kafka"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam-core",
+ "apache-beam-gcp-core",
+ "apache-beam-io-avro",
+ "apache-beam-io-json",
+ "apache-beam-io-proto",
+ "apache-beam-model",
+ "apache-beam-test-utils",
+ "arc-swap",
+ "base64 0.23.1",
+ "foldhash 0.2.0",
+ "prost",
+ "prost-types",
+ "rdkafka",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "ureq",
 ]
 
 [[package]]
@@ -415,7 +439,7 @@ dependencies = [
  "apache-beam-external",
  "apache-beam-model",
  "apache-beam-test-utils",
- "base64 0.22.1",
+ "base64 0.23.1",
  "prost",
  "serde",
  "serde-saphyr",
@@ -3374,6 +3398,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "libz-sys"
+version = "1.1.33"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fee3f59f4321dab0c78d828942e7aa09d0bd8ad6e78a501977e6bf3d02938045"
+dependencies = [
+ "cc",
+ "libc",
+ "pkg-config",
+ "vcpkg",
+]
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3715,6 +3751,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "num_enum"
+version = "0.7.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d0bca838442ec211fa11de3a8b0e0e8f3a4522575b5c4c06ed722e005036f26"
+dependencies = [
+ "num_enum_derive",
+ "rustversion",
+]
+
+[[package]]
+name = "num_enum_derive"
+version = "0.7.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "680998035259dcfcafe653688bf2aa6d3e2dc05e98be6ab46afb089dc84f1df8"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "objc2"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3790,6 +3848,28 @@ name = "openssl-probe"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c87def4c32ab89d880effc9e097653c8da5d6ef28e6b539d313baaacfbafcbe"
+
+[[package]]
+name = "openssl-src"
+version = "300.6.1+3.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46eb8fb9fb3b61ce1c0f8a026c4c1a0714d3a9e138e7fbde78753ce2babc3846"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "openssl-sys"
+version = "0.9.118"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19c413d6ec9ebaf5e1c829d355cb3e9f783778d700f135be0921d52fce3c60ae"
+dependencies = [
+ "cc",
+ "libc",
+ "openssl-src",
+ "pkg-config",
+ "vcpkg",
+]
 
 [[package]]
 name = "opentelemetry"
@@ -4456,6 +4536,38 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
+]
+
+[[package]]
+name = "rdkafka"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7956f9ac12b5712e50372d9749a3102f4810a8d42481c5eae3748d36d585bcf"
+dependencies = [
+ "futures-channel",
+ "futures-util",
+ "libc",
+ "log",
+ "rdkafka-sys",
+ "serde",
+ "serde_derive",
+ "serde_json",
+ "slab",
+ "tokio",
+]
+
+[[package]]
+name = "rdkafka-sys"
+version = "4.11.1+2.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88df612f0d688c1fe3a7926af3a5efbf53b9dc9f95843bb9acdeda0e9a868616"
+dependencies = [
+ "libc",
+ "libz-sys",
+ "num_enum",
+ "openssl-sys",
+ "pkg-config",
+ "zstd-sys",
 ]
 
 [[package]]
@@ -5940,6 +6052,12 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
+
+[[package]]
+name = "vcpkg"
+version = "0.2.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "version_check"

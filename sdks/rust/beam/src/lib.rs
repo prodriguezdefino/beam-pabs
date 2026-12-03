@@ -103,6 +103,9 @@ pub mod io {
     /// Beam schema and `Row` bridge to JSON: `beam::io::json::JsonReader` and `write_json`.
     #[cfg(feature = "json")]
     pub use beam_io_json as json;
+    /// Kafka I/O: `beam::io::kafka`.
+    #[cfg(feature = "kafka")]
+    pub use beam_io_kafka as kafka;
     /// Beam schema and `Row` bridge to Protocol Buffers: `beam::io::proto::ProtoSchema`.
     #[cfg(feature = "proto")]
     pub use beam_io_proto as proto;

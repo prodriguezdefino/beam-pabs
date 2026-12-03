@@ -33,6 +33,7 @@ members = [
     "beam/io/avro",
     "beam/io/proto",
     "beam/io/json",
+    "beam/io/kafka",
     "beam/io/tfrecord",
     "beam/test-utils",
     "beam/harness",
@@ -152,7 +153,7 @@ crc32c = "0.6"
 foldhash = "0.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
-base64 = "0.22"
+base64 = "0.23"
 moka = { version = "0.12", default-features = false, features = ["sync"] }
 arc-swap = "1.7"
 serde-saphyr = "1"
@@ -173,6 +174,9 @@ parquet = { version = "58.4.1", default-features = false, features = ["arrow", "
 arrow-avro = { version = "58.4.1", default-features = false, features = ["deflate", "snappy", "zstd"] }
 # Avro schema parser of the direct datum encoder (apache-beam-io-avro). iceberg uses the same version.
 apache-avro = { version = "0.21.0", default-features = false }
+# Static librdkafka, OpenSSL, zlib and zstd: the worker binary links only libc, libm and libgcc_s,
+# which the distroless runtime image has. See docs/rust-native-io-providers.md, Kafka dependencies.
+rdkafka = { version = "0.39", default-features = false, features = ["libz-static", "zstd", "ssl-vendored", "tokio"] }
 proptest = "1"
 
 # Internal workspace crates
@@ -194,6 +198,7 @@ beam_io_parquet = { package = "apache-beam-io-parquet", path = "beam/io/parquet"
 beam_io_avro = { package = "apache-beam-io-avro", path = "beam/io/avro", version = "2.79.0-SNAPSHOT" }
 beam_io_proto = { package = "apache-beam-io-proto", path = "beam/io/proto", version = "2.79.0-SNAPSHOT" }
 beam_io_json = { package = "apache-beam-io-json", path = "beam/io/json", version = "2.79.0-SNAPSHOT" }
+beam_io_kafka = { package = "apache-beam-io-kafka", path = "beam/io/kafka", version = "2.79.0-SNAPSHOT" }
 beam_io_tfrecord = { package = "apache-beam-io-tfrecord", path = "beam/io/tfrecord", version = "2.79.0-SNAPSHOT" }
 beam_runner_prism = { package = "apache-beam-runner-prism", path = "beam/runners/prism", version = "2.79.0-SNAPSHOT" }
 beam_testing = { package = "apache-beam-testing", path = "beam/testing", version = "2.79.0-SNAPSHOT" }
