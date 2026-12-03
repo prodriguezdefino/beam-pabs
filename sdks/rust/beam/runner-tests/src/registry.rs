@@ -77,7 +77,7 @@ validates_runner_tests! {
                 folds => build_folds,
                 group_by_key_large_iterable => build_group_by_key_large_iterable,
                 combine_composed_accumulators => build_combine_composed_accumulators,
-                // Collection operations (Flatten, Partition, Reshuffle, KV).
+                // Collection operations (Flatten, Partition, Reshuffle, Redistribute, KV).
                 flatten_many => build_flatten_many,
                 flatten_singleton_list => build_flatten_singleton_list,
                 flatten_then_pardo => build_flatten_then_pardo,
@@ -85,8 +85,11 @@ validates_runner_tests! {
                 create_empty => build_create_empty,
                 kv_swap => build_kv_swap,
                 reshuffle => build_reshuffle,
+                redistribute => build_redistribute,
                 partition => build_partition,
                 partition_many => build_partition_many,
+                // Keyed batching on a sharded key (`beam:coder:sharded_key:v1`).
+                group_into_batches_sharded_key => build_group_into_batches_sharded_key,
                 // Sequence generation and splittable DoFns.
                 generate_sequence => build_generate_sequence,
                 generate_sequence_with_rate_in_fixed_windows =>
@@ -157,6 +160,7 @@ validates_runner_tests! {
                 window_sums_lifted => build_window_sums_lifted,
                 rewindow_preserves_multiplicity => build_rewindow_preserves_multiplicity,
                 timestamps_and_window_reify => build_timestamps_and_window_reify,
+                distinct_per_window => build_distinct_per_window,
             }
             /// In-pipeline assertions (`passert`) and user metrics.
             assertions {
@@ -197,7 +201,7 @@ validates_runner_tests! {
                 global_combine_with_defaults_and_trigger =>
                     build_global_combine_with_defaults_and_trigger,
             }
-            /// Core transforms: empty and large-key grouping, reshuffle metadata, empty
+            /// Core transforms: empty and large-key grouping, shuffle metadata, empty
             /// flattens, batching limits, an empty global combine and schema'd DoFns.
             core_more {
                 group_by_key_empty => build_group_by_key_empty,
@@ -207,7 +211,13 @@ validates_runner_tests! {
                 group_by_key_large_keys_10mb => build_group_by_key_large_keys_10mb,
                 group_by_key_large_keys_100mb => build_group_by_key_large_keys_100mb,
                 reshuffle_keeps_element_metadata => build_reshuffle_keeps_element_metadata,
+                redistribute_keeps_element_metadata =>
+                    build_redistribute_keeps_element_metadata,
                 flatten_empty_inputs_then_pardo => build_flatten_empty_inputs_then_pardo,
+                flatten_empty_list => build_flatten_empty_list,
+                flatten_empty_list_then_pardo => build_flatten_empty_list_then_pardo,
+                group_into_batches_count_and_byte_limits =>
+                    build_group_into_batches_count_and_byte_limits,
                 combine_globally_empty_without_defaults =>
                     build_combine_globally_empty_without_defaults,
                 schema_dofn_reads_and_writes_rows => build_schema_dofn_reads_and_writes_rows,
@@ -215,7 +225,7 @@ validates_runner_tests! {
                     build_schema_dofn_writes_rows_to_tagged_outputs,
                 schema_kept_through_filter => build_schema_kept_through_filter,
             }
-            /// Windowing: output times, re-windowing, windowed CoGroupByKey, reshuffle of
+            /// Windowing: output times, re-windowing, windowed CoGroupByKey, shuffles of
             /// windowed data, session merging, `finish_bundle` output, windowed combines and
             /// flatten.
             windowing_more {
@@ -224,6 +234,9 @@ validates_runner_tests! {
                 reshuffle_keeps_windows => build_reshuffle_keeps_windows,
                 reshuffle_after_group_by_key_keeps_windows =>
                     build_reshuffle_after_group_by_key_keeps_windows,
+                redistribute_keeps_windows => build_redistribute_keeps_windows,
+                redistribute_after_group_by_key_keeps_windows =>
+                    build_redistribute_after_group_by_key_keeps_windows,
                 session_windows_merge_in_group_by_key =>
                     build_session_windows_merge_in_group_by_key,
                 group_by_key_output_time => build_group_by_key_output_time,
