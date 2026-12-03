@@ -300,7 +300,7 @@ impl Field {
 pub struct Schema {
     /// Ordered fields that make up the schema.
     pub fields: Vec<Field>,
-    /// Optional unique identifier for this schema.
+    /// Optional RFC 4122 UUID identifier for this schema.
     pub id: Option<String>,
     /// True when every field carries an explicit wire encoding position.
     pub encoding_positions_set: bool,
@@ -382,7 +382,7 @@ impl SchemaBuilder {
         self
     }
 
-    /// Sets the schema identifier.
+    /// Sets the schema identifier. Use an RFC 4122 UUID string for portable runners.
     pub fn id(mut self, id: impl Into<String>) -> Self {
         self.id = Some(id.into());
         self
