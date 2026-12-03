@@ -17,6 +17,7 @@
  */
 
 mod avroio_test;
+mod bigtableio_test;
 mod fileio_test;
 mod parquetio_test;
 mod textio_gcs_test;
