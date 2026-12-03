@@ -28,7 +28,11 @@
 //! pipeline's closures exist only in code, so a Dataflow worker rebuilds the pipeline: the
 //! driver passes the test id as the [`ValidatesRunnerOptions::vr_test`] option.
 
+use std::future::Future;
+use std::time::Duration;
+
 use beam::options::{OptionGroupRegistration, PipelineOptionGroup};
+use beam::pipeline::Pipeline;
 use beam::runners::dataflow::TestDataflowRunner;
 use beam::runners::{PipelineResult, PipelineRunner};
 use beam::testing::{TestPipeline, TestPipelineError};
@@ -75,7 +79,8 @@ validates_runner_tests! {
                 combine_globally => build_combine_globally,
                 count_globally => build_count_globally,
                 folds => build_folds,
-                group_by_key_large_iterable => build_group_by_key_large_iterable,
+                group_by_key_large_iterable => build_group_by_key_large_iterable
+                    [Expectation::Custom(check_group_by_key_large_iterable)],
                 combine_composed_accumulators => build_combine_composed_accumulators,
                 // Collection operations (Flatten, Partition, Reshuffle, Redistribute, KV).
                 flatten_many => build_flatten_many,
@@ -172,14 +177,21 @@ validates_runner_tests! {
                 bundle_finalization => build_bundle_finalization
                     [Expectation::Custom(check_bundle_finalization)],
             }
-            /// Side inputs: windowed and empty views, views of combines and flattens, nested
-            /// iterables, multi-output and stateful DoFns, timers and bundle finalization.
+            /// Side inputs: windowed and empty views, keys and entries of keyed views, views of
+            /// combines and flattens, nested iterables, multi-output and stateful DoFns, timers
+            /// and bundle finalization.
             side_inputs_more {
                 global_side_inputs_in_fixed_windows => build_global_side_inputs_in_fixed_windows,
                 side_inputs_in_dofn_and_closure => build_side_inputs_in_dofn_and_closure,
                 broadcast_joins => build_broadcast_joins,
                 windowed_multimap_side_input => build_windowed_multimap_side_input,
                 empty_multimap_side_input => build_empty_multimap_side_input,
+                multimap_entries_side_input => build_multimap_entries_side_input,
+                windowed_multimap_entries_side_input =>
+                    build_windowed_multimap_entries_side_input,
+                map_side_input => build_map_side_input,
+                windowed_map_side_input => build_windowed_map_side_input,
+                empty_map_side_input => build_empty_map_side_input,
                 combine_globally_as_singleton => build_combine_globally_as_singleton,
                 empty_flatten_side_input => build_empty_flatten_side_input,
                 nested_iterable_side_input => build_nested_iterable_side_input,
@@ -188,6 +200,7 @@ validates_runner_tests! {
                 bag_state_side_input => build_bag_state_side_input,
                 state_side_input => build_state_side_input,
                 side_input_not_ready_timer => build_side_input_not_ready_timer,
+                triggered_side_input => build_triggered_side_input,
                 bundle_finalization_with_side_input => build_bundle_finalization_with_side_input
                     [Expectation::Custom(check_bundle_finalization_with_side_input)],
             }
@@ -220,6 +233,7 @@ validates_runner_tests! {
                     build_group_into_batches_count_and_byte_limits,
                 combine_globally_empty_without_defaults =>
                     build_combine_globally_empty_without_defaults,
+                simple_combine_empty => build_simple_combine_empty,
                 schema_dofn_reads_and_writes_rows => build_schema_dofn_reads_and_writes_rows,
                 schema_dofn_writes_rows_to_tagged_outputs =>
                     build_schema_dofn_writes_rows_to_tagged_outputs,
@@ -246,14 +260,16 @@ validates_runner_tests! {
                 flatten_preserves_windowing => build_flatten_preserves_windowing,
             }
             /// Timers: after a GroupByKey, reset, timers that set each other, watermark
-            /// holds, processing-time families, global window expiration, pipeline options
-            /// and tagged output timestamps.
+            /// holds, alignment, processing-time families, global window expiration, pipeline
+            /// options and tagged output timestamps.
             timers_more {
                 gbk_then_timers => build_gbk_then_timers,
                 event_time_timer_reset => build_event_time_timer_reset,
                 timers_set_each_other => build_timers_set_each_other,
                 timer_output_hold => build_timer_output_hold,
                 processing_time_timer_output_hold => build_processing_time_timer_output_hold,
+                event_time_timer_align => build_event_time_timer_align,
+                timer_without_hold => build_timer_without_hold,
                 processing_time_timer_family => build_processing_time_timer_family,
                 on_window_expiration_global => build_on_window_expiration_global,
                 pipeline_options_in_dofn => build_pipeline_options_in_dofn,
@@ -267,6 +283,10 @@ validates_runner_tests! {
                 sdf_windowed_side_input_checkpoints => build_sdf_windowed_side_input_checkpoints,
                 sdf_tagged_outputs => build_sdf_tagged_outputs,
                 sdf_lifecycle => build_sdf_lifecycle,
+                sdf_truncate_on_drain => build_sdf_truncate_on_drain [Expectation::Drain {
+                    ready_counter: ("sdf_drain", "emitted"),
+                    check: check_sdf_truncate_on_drain,
+                }],
             }
             /// DoFn lifecycle: call order of multi-output and stateful functions.
             lifecycle_more {
@@ -310,6 +330,12 @@ pub enum Expectation {
     /// The run's outcome on a runner is checked by this function, which panics to fail the
     /// test.
     Custom(fn(RunnerKind, Result<PipelineResult, TestPipelineError>)),
+    /// Submits a streaming job, waits until `ready_counter` reaches 1, drains the job, and
+    /// checks the drained [`PipelineResult`].
+    Drain {
+        ready_counter: (&'static str, &'static str),
+        check: fn(&PipelineResult),
+    },
 }
 
 /// The runner that runs a test. A [`Expectation::Custom`] check reads it where runners
@@ -326,14 +352,85 @@ pub enum RunnerKind {
 pub trait SuiteRunner: PipelineRunner {
     /// The kind of this runner.
     const KIND: RunnerKind;
+
+    /// Submits `pipeline`, waits for `ready_counter` to reach 1, drains the job, and waits for
+    /// it to finish.
+    fn run_and_drain(
+        &self,
+        id: &str,
+        pipeline: &Pipeline,
+        ready_counter: (&'static str, &'static str),
+    ) -> impl Future<Output = PipelineResult> + Send;
 }
 
 impl SuiteRunner for PrismRunner {
     const KIND: RunnerKind = RunnerKind::Prism;
+
+    async fn run_and_drain(
+        &self,
+        id: &str,
+        _pipeline: &Pipeline,
+        _ready_counter: (&'static str, &'static str),
+    ) -> PipelineResult {
+        panic!("{id}: Prism does not support draining jobs");
+    }
 }
 
 impl SuiteRunner for TestDataflowRunner {
     const KIND: RunnerKind = RunnerKind::Dataflow;
+
+    async fn run_and_drain(
+        &self,
+        id: &str,
+        pipeline: &Pipeline,
+        (ns, name): (&'static str, &'static str),
+    ) -> PipelineResult {
+        let handle = self
+            .runner()
+            .submit(pipeline)
+            .await
+            .unwrap_or_else(|e| panic!("{id}: failed to submit streaming job: {e:?}"));
+        let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(10 * 60);
+        loop {
+            let state = handle
+                .state()
+                .await
+                .unwrap_or_else(|e| panic!("{id}: failed to poll job state: {e:?}"));
+            assert!(
+                !state.is_terminal(),
+                "{id}: job {} ended before drain in state {state}",
+                handle.job_id()
+            );
+            let count = handle
+                .metrics()
+                .await
+                .ok()
+                .and_then(|m| m.counter(ns, name))
+                .unwrap_or(0);
+            if count >= 1 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < ready_deadline,
+                "{id}: timed out waiting for {ns}/{name} >= 1 on job {}",
+                handle.job_id()
+            );
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+        handle
+            .drain()
+            .await
+            .unwrap_or_else(|e| panic!("{id}: failed to drain job {}: {e:?}", handle.job_id()));
+        handle
+            .wait_until_finish(Some(Duration::from_secs(15 * 60)))
+            .await
+            .unwrap_or_else(|e| {
+                panic!(
+                    "{id}: failed waiting for drained job {}: {e:?}",
+                    handle.job_id()
+                )
+            })
+    }
 }
 
 impl Expectation {
@@ -372,6 +469,9 @@ impl Expectation {
                 );
             }
             (Self::Custom(check), result) => check(runner, result),
+            (Self::Drain { .. }, _) => {
+                unreachable!("Expectation::Drain is dispatched by run_pipeline")
+            }
         }
     }
 }
@@ -405,9 +505,22 @@ pub async fn run_pipeline<R: SuiteRunner>(
     expect: Expectation,
     runner: &R,
 ) {
-    let p = test_pipeline();
-    build(&p);
-    expect.check(id, R::KIND, p.run_with(runner).await);
+    match expect {
+        Expectation::Drain {
+            ready_counter,
+            check,
+        } => {
+            let p = test_pipeline().without_run_enforcement();
+            build(&p);
+            let result = runner.run_and_drain(id, p.pipeline(), ready_counter).await;
+            check(&result);
+        }
+        other => {
+            let p = test_pipeline();
+            build(&p);
+            other.check(id, R::KIND, p.run_with(runner).await);
+        }
+    }
 }
 
 /// Finds a registered ValidatesRunner test by its id.
@@ -441,12 +554,6 @@ const BOTH: &[SuiteMode] = &[SuiteMode::Batch, SuiteMode::Streaming];
 
 /// Tests that a runner skips in batch or streaming mode because of a runner limit or bug.
 pub const RUNNER_SKIPS: &[RunnerSkip] = &[
-    RunnerSkip {
-        id: "multimap_state_empty_after_remove",
-        runner: RunnerKind::Prism,
-        modes: BOTH,
-        reason: "Prism MultimapKeysUserState still returns keys removed through MultimapUserState",
-    },
     RunnerSkip {
         id: "requires_time_sorted_input",
         runner: RunnerKind::Dataflow,
@@ -531,6 +638,18 @@ pub const RUNNER_SKIPS: &[RunnerSkip] = &[
         modes: &[SuiteMode::Streaming],
         reason: "Streaming Engine sends FinalizeBundle only to stages that read a shuffled value \
                  stream, and this stage reads a GroupByKey",
+    },
+    RunnerSkip {
+        id: "sdf_truncate_on_drain",
+        runner: RunnerKind::Prism,
+        modes: BOTH,
+        reason: "Prism does not support draining jobs",
+    },
+    RunnerSkip {
+        id: "sdf_truncate_on_drain",
+        runner: RunnerKind::Dataflow,
+        modes: &[SuiteMode::Batch],
+        reason: "Dataflow drains only streaming jobs",
     },
 ];
 
