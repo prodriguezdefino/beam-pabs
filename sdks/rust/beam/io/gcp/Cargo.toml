@@ -99,6 +99,11 @@ path = "tests/bigtable/main.rs"
 required-features = ["bigtable"]
 
 [[test]]
+name = "bigtable_service"
+path = "tests/bigtable_service/main.rs"
+required-features = ["bigtable"]
+
+[[test]]
 name = "pubsub"
 path = "tests/pubsub/main.rs"
 required-features = ["pubsub"]

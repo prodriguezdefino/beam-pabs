@@ -177,3 +177,48 @@ fn routing_cookies_extract_and_inject_cbt_cookie_headers() {
     );
     assert!(outgoing.get("other-header").is_none());
 }
+
+#[test]
+fn read_and_write_targets_implement_hash_for_map_and_set_keys() {
+    use std::collections::HashSet;
+
+    let read_set = HashSet::from([
+        ReadTarget::table("p", "i", "t1"),
+        ReadTarget::table("p", "i", "t1"),
+        ReadTarget::materialized_view("p", "i", "mv1"),
+        ReadTarget::authorized_view("p", "i", "t1", "av1"),
+    ]);
+    assert_eq!(read_set.len(), 3);
+
+    let write_set = HashSet::from([
+        WriteTarget::table("p", "i", "t1"),
+        WriteTarget::table("p", "i", "t1"),
+        WriteTarget::table("p", "i", "t2"),
+        WriteTarget::authorized_view("p", "i", "t1", "av1"),
+    ]);
+    assert_eq!(write_set.len(), 3);
+}
+
+#[test]
+fn write_target_parses_full_resource_names() {
+    assert_eq!(
+        "projects/p/instances/i/tables/t"
+            .parse::<WriteTarget>()
+            .unwrap(),
+        WriteTarget::table("p", "i", "t")
+    );
+    assert_eq!(
+        "projects/p/instances/i/tables/t/authorizedViews/v"
+            .parse::<WriteTarget>()
+            .unwrap(),
+        WriteTarget::authorized_view("p", "i", "t", "v")
+    );
+    for bad in [
+        "t",
+        "projects/p/instances/i",
+        "projects/p/instances/i/tables/",
+        "projects/p/instances/i/tables/t/views/v",
+    ] {
+        assert!(bad.parse::<WriteTarget>().is_err(), "{bad}");
+    }
+}
