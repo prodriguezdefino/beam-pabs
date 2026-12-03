@@ -57,6 +57,7 @@ class BeamRustPlugin implements Plugin<Project> {
     prism.registerLaunchTasks(config)
     RustQualityTasks.register(containers)
     RustProfilingTasks.register(config)
+    RustBenchmarkTasks.register(dataflow)
 
     project.tasks.named('build').configure { Task task -> task.dependsOn('buildWorkspace') }
     project.tasks.named('check').configure { Task task -> task.dependsOn('fmtCheck', 'clippy') }
