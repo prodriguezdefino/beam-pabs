@@ -26,6 +26,6 @@ The tree has two root protos and all the googleapis files that they import:
 - `google/bigtable/v2/bigtable.proto` (cargo feature `bigtable`)
 - `google/cloud/bigquery/storage/v1/storage.proto` (cargo feature `bigquery-storage`)
 
-The `google/protobuf/*.proto` imports come from the include directory of `protoc`. [`build.rs`](../build.rs) generates the clients of the enabled features only.
+The `google/protobuf/*.proto` imports come from the include directory of `protoc`. [`build.rs`](../build.rs) generates the `prost` message types of the enabled features only.
 
 To update the tree, copy the root protos and their imports from a newer commit, then change the commit in this file.

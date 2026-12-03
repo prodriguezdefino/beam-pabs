@@ -32,7 +32,7 @@ Each transform is a struct. You build it with `new(required…)` and configure i
 use beam::prelude::*;
 ```
 
-`beam::prelude` brings in both styles: the core transforms and traits, plus the fluent extension traits (`PCollectionExt`, `CombineExt`, `PCollectionKeyedExt`, `KeyedCombineExt`, `PCollectionListExt`) and `textio`. You can mix the two styles in one chain.
+`beam::prelude` brings in both styles: the core transforms and traits, `FoldCombineFn`, `run`, `submit`, the fluent extension traits (`PCollectionExt`, `CombineExt`, `PCollectionKeyedExt`, `KeyedCombineExt`, `PCollectionListExt`, `SetsExt`), and `textio`. You can mix the two styles in one chain.
 
 ## Transform names and scopes
 
@@ -100,7 +100,7 @@ Full example: [examples/wordcount](../examples/wordcount/src/lib.rs) (`Args`, `b
 
 - `--runner` selects the runner (`prism` by default, `dataflow`, …).
 - `p.run()` validates the graph, submits it and waits as the options specify.
-- `p.submit()` returns a `JobHandle` when the runner accepts the job. Use it to read the state and live metrics, to cancel the job, or to wait with a timeout. See [runners.md](runners.md#controlling-a-running-job).
+- `p.submit()` returns a `JobHandle` when the runner accepts the job. Use it to read the state and live metrics, to drain or cancel the job, or to wait with a timeout. See [runners.md](runners.md#controlling-a-running-job).
 - `p.run_with_runner(&runner)` runs on a runner instance. Use it for tests and custom runners.
 - `PipelineOptions::parse()` parses only the standard flags; `PipelineOptions::with_runner("prism")` builds options in code.
 - Clones of `PipelineOptions` share their option groups, so `set` on a clone also changes the original. Use `options.fork()` for a second job that needs other values of a group.
@@ -154,7 +154,7 @@ let upper = p
 | `apply(name, ParDo::from_fn(f))` | `.par_do_fn(name, f)` |
 | `apply(name, TryMap::new(f))` | `.try_map(name, f)` |
 | `apply(name, MapAsync::new(f))` | None: use `apply`. `f` returns a future, and up to `with_max_in_flight(n)` calls run at the same time. |
-| `Map` producing `(key_fn(&x), x)` | `.key_by(name, key_fn)` |
+| `apply(name, WithKeys::new(key_fn))` | `.key_by(name, key_fn)` |
 | `apply(name, WithTimestamps::new(f))` | `.with_timestamps(name, f)` (to move timestamps back, `apply(name, WithTimestamps::new(f).with_allowed_timestamp_skew(d))`) |
 | `apply(name, CountPerElement::new())` | `.count_per_element(name)` |
 | `apply(name, CountGlobally::new())` | `.count_globally(name)` |
@@ -848,7 +848,7 @@ let totals = pairs.apply("Totals", CombinePerKey::new(ScaledSum { factor: 10 }))
 - Generic types need one registration per instantiation: `beam::register!(Top<MyScore, Natural>)`, with the same id rule and an optional `id = "..."`.
 - The SDK registers its combine functions for the standard element types (`Sum<i64>`, `Top<String, Natural>`, `Sample<f64>` and so on). A `Top` or `ApproximateQuantiles` with a closure ordering, and `Compose`, use the rebuild path.
 - If the fields do not serialize, or two types share an id, `validate` fails.
-- A `CombinePerKey` takes the graph path only when the worker can find where each encoded key ends. These are the keys of the standard coders: `String`, `Vec<u8>`, `i64`, `i32`, `f64`, `bool`, `()`, and tuples, `Vec<T>` and `Option<T>` of those. For other keys, it stays on the rebuild path.
+- A `CombinePerKey` takes the graph path only when the worker can find where each encoded key ends. These are the keys of the standard coders: `String`, `Vec<u8>`, `i64`, `i32`, `f64`, `bool`, `()`, `#[derive(BeamRow)]` structs, `ShardedKey<K>`, and tuples, `Vec<T>` and `Option<T>` of those. For other keys, it stays on the rebuild path.
 - Closures and unregistered types stay on the rebuild path. While a pipeline has any of them, the worker runs `main`. Then pipeline construction must not depend on values that differ between the launcher and the workers. `Pipeline::rebuild_path_transforms()` lists them, and the launcher logs them at submission. See [static-registration.md](static-registration.md).
 
 ## Errors and dead-letter outputs
@@ -920,7 +920,7 @@ Metrics::distribution("wordcount", "line_len").update(line.len() as i64);
 Metrics::gauge("wordcount", "last_count").set(count);
 ```
 
-A `Counter` keeps the cell of the bundle and transform that it last updated. For a counter that you update for each element, keep the `Counter` in a field of the `DoFn`. Then an update in the same bundle and transform does not look up the cell again.
+`Counter`, `Distribution`, `Gauge` and `Histogram` cache the cell index of the bundle and transform that they last updated. For a metric that you update for each element, keep the handle in a field of the `DoFn`. Then an update in the same bundle and transform does not look up the cell again.
 
 ```rust
 #[derive(Clone)]
@@ -1000,6 +1000,7 @@ pub struct Customer {
     pub balance: Decimal,          // beam:logical_type:decimal:v1
     pub signup: NaiveDate,         // beam:logical_type:date:v1
     pub last_login: DateTime<Utc>, // beam:logical_type:micros_instant:v1
+    pub seen: Instant,             // beam:logical_type:millis_instant:v1
     pub tags: Vec<String>,
     pub phone: Option<String>,     // nullable
 }
@@ -1073,6 +1074,7 @@ let out = sizes.apply("Expand", SplittableParDo::new(Expand));
 - `process_element` and the lifecycle hooks (`setup`, `start_bundle`, `finish_bundle`, `teardown`) take `&mut self`, so the function can keep bundle state without locks. The lifecycle hooks have defaults.
 - The restriction methods (`initial_restriction`, `split_restriction`, `restriction_size`, `truncate_restriction`, `create_tracker`) take `&self`. The dynamic splitter of the runner calls `restriction_size` on its own copy of the function, from a different thread, while `process_element` runs. Put state that both copies must see behind an `Arc`.
 - `process_element` returns `ProcessContinuation::Stop` when it completes the restriction. `Resume` and `ResumeAfter(d)` make a self-checkpoint: the runner calls `process_element` again later with the rest of the restriction.
+- On pipeline drain, the runner calls `truncate_restriction(&self, element, tracker)` to bound remaining work. By default, a bounded SDF keeps the remaining restriction so all elements finish, and an unbounded SDF returns `None` to stop reading and flush in-flight data. Override `truncate_restriction` when an unbounded source must emit a bounded tail on drain.
 - An unbounded SDF returns `IsBounded::Unbounded` from `boundedness`. It yields with `ProcessContinuation::Resume` or `ResumeAfter(d)`.
 - `type Out` declares the outputs as for a `DoFn`, so a reader can emit `Result<Row, ErrorRow>` straight to an error output.
 - A window-observing SDF processes the windows of an element one by one. A checkpoint or a dynamic split gives the rest of the current window and the remaining windows to the runner.
@@ -1178,6 +1180,8 @@ File writes add these rules:
 - **Temporary files.** Each destination gets a temporary directory next to its prefix, so the rename stays in one bucket.
 - **Many destinations.** A bundle keeps at most 20 files open. Above that limit, the write closes the least recently used file, and the destination gets more, smaller files. When a bundle mixes many destinations, set `with_num_shards(n)`: the write then groups by destination and shard and keeps one file open.
 
+The service writes (BigQuery, Bigtable, Kafka and Iceberg) add a `destination` field to their failure rows. An error of `route`, `resolve` or the template for one element gives a failure row with an empty `destination`. A destination that fails for good, for example a missing table or a denied topic, fails the bundle. Call `.with_destination_errors(beam::destinations::DestinationErrors::ToFailures)` to send the elements of that destination to the failures output. Transient errors always retry. [Native I/O connectors](native-connectors.md#dynamic-destinations) gives the limits of each connector.
+
 ### Compression
 
 Reads detect the codec from the file extension (`Compression::Auto`): `.gz`, `.gzip`, `.zst`, `.zstd`, `.deflate`, `.zlib` and `.sz` (Snappy framing format). `with_compression` sets the codec. Writes compress with the codec from `with_compression` and append its suffix (`.gz`, `.zst`, `.deflate` or `.sz`).
@@ -1248,6 +1252,18 @@ examples.apply("WriteExamples", tfrecordio::Write::new("/out/examples").with_suf
 
 `tfrecordio::ReadFiles` reads the files in a `PCollection<String>` of paths.
 
+## Native connectors
+
+The SDK has Rust connectors for BigQuery Storage (`gcp-bigquery`), Bigtable (`gcp-bigtable`), Kafka (`kafka`) and Iceberg (`iceberg`). BigQuery, Bigtable and Iceberg offer `Read<T>`, `ReadRows`, `Write<T>` and `WriteRows`. Kafka `Read` and `Write` take codecs from `beam::io::kafka::codec`, and `Typed::new(codec)` adapts any row codec (`Json`, `Avro`, `Proto`, `BeamRow`, `Payload` or a codec of your own) to `T`. Each service write returns a `WriteResult` with a `failures` field (Iceberg also returns a `snapshots` field).
+
+Configure a row codec before you wrap it in `Typed::new`:
+
+```rust
+let codec: Typed<Avro, Event> = Typed::new(Avro::schema(avro_schema)?.with_registry(registry));
+```
+
+See [Native I/O connectors](native-connectors.md) for connector options and examples, and [rust-native-io-providers.md](rust-native-io-providers.md) for internals, library choices and cross-language providers.
+
 ## Cross-language
 
 ### Calling transforms of other SDKs (`beam::external`)
@@ -1277,7 +1293,10 @@ Other SDKs can expand Rust transforms over gRPC:
 
 - [`ExpansionServiceServer`](../beam/expansion/src/lib.rs) implements `discover_schema_transform` and `expand`.
 - `register_schema_transform!` collects [`SchemaTransformProvider`](../beam/expansion/src/lib.rs) implementations across crates at link time.
-- The `beam-expansion-service` binary ([main.rs](../beam/expansion/src/main.rs)) serves them over TCP (default port `8097`) or in a worker pool.
+- The `beam-expansion-service` binary ([main.rs](../beam/expansion/src/main.rs)) serves them over TCP (`--port`, default `8097`; `--host`; `--docker_image`). When a container boot program starts it with `--worker`, the same binary runs as the SDK worker for the transforms that it expanded.
+- `beam-gcp-expansion-service` (crate `apache-beam-io-gcp-expansion-service`) serves the GCP connectors (BigQuery Storage Read and Write, Bigtable). See [beam/io/gcp/expansion-service](../beam/io/gcp/expansion-service/src/lib.rs).
+- `beam-kafka-expansion-service` (crate `apache-beam-io-kafka-expansion-service`) serves the Kafka read and write connectors. See [beam/io/kafka/expansion-service](../beam/io/kafka/expansion-service/src/lib.rs).
+- `beam-iceberg-expansion-service` (crate `apache-beam-io-iceberg-expansion-service`) serves the Iceberg read and write connectors. See [beam/io/iceberg/expansion-service](../beam/io/iceberg/expansion-service/src/lib.rs).
 
 ### Managed I/O (`beam::io::managed`)
 
@@ -1297,15 +1316,17 @@ let rows: PCollection<Row> = p.try_apply("Managed Read(ICEBERG)", ManagedRead::n
 rows.try_apply("Managed Write(POSTGRES)", ManagedWrite::new(managed::POSTGRES).with_config_url("gs://b/postgres.yaml"))?;
 ```
 
-- **Config**: `with_config` takes any `Serialize` map (struct, `BTreeMap`, `serde_json::Value`). `with_config_entry` sets one key. `with_yaml_config` and `with_config_url` pass YAML through without change. The SDK sends structured config as JSON, so Java's YAML 1.1 loader never coerces strings such as `off` or `0123`.
+- **Config**: `with_config` takes any `Serialize` map (struct, `BTreeMap`, `serde_json::Value`). `with_config_entry` sets one key. `with_yaml_config` and `with_config_url` pass YAML through without change. The SDK sends structured config as JSON, so Java's YAML 1.1 loader never coerces strings such as `off` or `0123`. `managed::row_to_config` converts a SchemaTransform config `Row` into Managed config.
 - **Expansion service**: the SDK selects it per connector. Iceberg, Kafka and Delta use the Java I/O service. BigQuery and JDBC use the GCP service. To override, call `with_expansion_service`.
-- **Extra outputs and errors**: `ManagedRead::with_all_outputs()` and `ManagedWrite::with_outputs()` return all outputs as `beam::external::ExternalOutputs` (`get` / `try_get` / `tags`). An Iceberg write emits `managed::SNAPSHOTS`. `with_error_handling("errors")` sends failed records to an `errors` output. Output tags are declared at construction, because workers rebuild the pipeline without an expansion service. Expansion fails if Java does not produce a declared tag.
+- **BigQuery**: the connectors in `beam::io::gcp::bigquery` (feature `gcp-bigquery`) read and write through the Storage APIs. For `WRITE_TRUNCATE`, load jobs or CDC writes, use `ManagedWrite::new(managed::BIGQUERY)`.
+- **Kafka**: the connectors in `beam::io::kafka` (feature `kafka`) read and write through librdkafka, with codecs in `beam::io::kafka::codec`. For inline `.proto` schema text, use `ManagedRead::new(managed::KAFKA)` or `ManagedWrite::new(managed::KAFKA)`.
+- **Extra outputs and errors**: `ManagedRead::with_all_outputs()` and `ManagedWrite::with_all_outputs()` return all outputs as `beam::external::ExternalOutputs` (`get` / `try_get` / `tags`). An Iceberg write emits `managed::SNAPSHOTS`. `with_error_handling("errors")` sends failed records to an `errors` output. Declare the output tags at construction, because workers rebuild the pipeline without an expansion service. Expansion fails if Java does not produce a declared tag.
 
 ```rust
-let written = rows.try_apply("Managed Write(ICEBERG)", ManagedWrite::new(managed::ICEBERG).with_config(cfg).with_outputs())?;
+let written = rows.try_apply("Managed Write(ICEBERG)", ManagedWrite::new(managed::ICEBERG).with_config(cfg).with_all_outputs())?;
 let snapshots = written.try_get(managed::SNAPSHOTS)?;
 
-let read = p.try_apply("ReadEvents", ManagedRead::new(managed::KAFKA).with_config_entry("topic", "t").with_error_handling("errors").with_all_outputs())?;
+let read = p.try_apply("ReadEvents", ManagedRead::new(managed::KAFKA).with_config(kafka_cfg).with_error_handling("errors").with_all_outputs())?;
 let (records, errors) = (read.try_get(managed::OUTPUT)?, read.try_get("errors")?);
 ```
 
@@ -1324,7 +1345,7 @@ Resource hints specify accelerators, minimum RAM, CPU count or bundle concurrenc
 ```bash
 cargo run --bin my_pipeline -- \
   --runner=dataflow \
-  --resource_hints min_ram_bytes=16GB,cpu_count=4
+  --resource_hints min_ram=16GB,cpu_count=4
 ```
 
 ```rust
@@ -1410,18 +1431,20 @@ The prelude contains the items that a usual pipeline uses. Each other item has o
 
 | Module | Contents |
 |---|---|
-| `beam::transforms` | All core transforms, including `Outputs`, `ExplodeBatch`, `BatchedDoFn`, `Timer`, `WithResourceHintsExt`, `expand_as`, `Failure`, `WithFailures`, `Impulse`, `WithKeys`, `ToRows`, `FromRows`, the combine functions (`AnySample`, `ApproximateUnique`, `ApproximateQuantiles`, `Natural`, `Reversed`, …) |
+| `beam::transforms` | Core transforms and helpers outside the prelude: `MapAsync`, `WithTimestamps`, `RedistributeArbitrarily`, `RedistributeByKey`, `WithFinalizer`, `BundleWindows`, `StateRowSchemas`, `CombineFnWithContext`, `WriteResult`, `ExplodeBatch`, `BatchedDoFn`, `Timer`, `WithResourceHintsExt`, `expand_as`, and combine functions (`AnySample`, `ApproximateUnique`, `ApproximateQuantiles`, `Natural`, `Reversed`, …) |
 | `beam::transforms::sdf` | `SplittableDoFn`, `SplittableParDo`, `RestrictionTracker`, `OffsetRange`, `OffsetRangeTracker`, `WatermarkedTracker`, `ProcessContinuation` |
-| `beam::windowing` | Window functions, the `WindowFn` trait, `KeepWindows`, `MergeStatus`, `WindowInto`, triggers, `OutputTime`, watermark estimators |
+| `beam::destinations` | `DestinationErrors`, `MetadataCache`, `routed_failure_schema`, `failure_schema`, `failed_row_schema`, template helpers |
+| `beam::windowing` | `KeepWindows`, `MergeStatus`, triggers, `OutputTime`, watermark estimators, and window functions |
 | `beam::transforms::display_data` | `DisplayDataBuilder`, `DisplayDataItem`, `DisplayDataValue` |
 | `beam::pipeline` | `InvalidConstruction`, `ResourceHints`, `URN_RESOURCE_*` |
-| `beam::metrics` | Metrics query API (`MetricResults`, `MetricFilter`, `MetricResult`), `Lineage`, `THROTTLE_TIME_*` |
+| `beam::metrics` | Metrics query API (`MetricResults`, `MetricFilter`, `MetricResult`), `BoundedTrie`, `BOUNDED_TRIE_DEFAULT_BOUND`, `ApiRequest`, `Lineage`, `THROTTLE_TIME_*`, `RETRY_WAIT_COUNTER_NAME` |
+| `beam::retry` | Exponential backoff with jitter (`Backoff`, `Decision`, `with_retries`, `with_throttled_retries`) |
 | `beam::runtime` | Shared async I/O runtime and concurrency helpers (`io_runtime`, `block_on_io`, `recv_blocking`, `send_blocking`, `AbortOnDrop`, `InFlightLimit`, `InFlightWindow`, `memory_limit`) |
-| `beam::coders` | Coders, `WindowedHeader`, `PaneInfo`, `ShardedKey`, `RowWalk`, `RowVisitor`, `RowOps`, `WireValue` |
+| `beam::coders` | Coders, `WindowedHeader`, `PaneInfo`, `ElementMetadata`, `CausedByDrain`, `ValueKind`, `ShardedKey`, `RowWalk`, `RowVisitor`, `RowOps`, `WireValue` |
 | `beam::runners` | `JobHandle`, runner registry |
 | `beam::options` | `parse`, `parse_from`, `try_parse_from`, option groups, `Secret` |
 | `beam::logging` | `init_logging` (feature `harness`) |
-| `beam::io::*` | `beam::io::file::textio`, `beam::io::file::fileio`, `beam::io::file::WriteFiles`, `beam::io::parquet::parquetio`, `beam::io::avro::avroio`, `beam::io::tfrecord::tfrecordio`, `beam::io::managed` |
+| `beam::io::*` | `beam::io::file::{textio, fileio, WriteFiles}`, `beam::io::arrow`, `beam::io::parquet::parquetio`, `beam::io::avro::{avroio, datum}`, `beam::io::tfrecord::tfrecordio`, `beam::io::json`, `beam::io::proto`, `beam::io::gcp::{gcs, bigquery, bigtable, pubsub}`, `beam::io::kafka`, `beam::io::iceberg`, `beam::io::managed` |
 | `beam::ml` | `RunInference`, `ModelHandler`, ONNX / Candle / remote handlers ([guide](accelerated-workloads.md)) |
 | `beam::external` | `ExternalTransform`, `ExternalSource`, `ExternalSink`, `ExternalOutputs`, expansion service targets |
 | `beam::testing` | `passert`, `TestPipeline`, `TestStream` |

@@ -149,13 +149,14 @@ Notes:
 - **`CombiningState`**: every SDK declares a `CombiningStateSpec` with the accumulator coder and the bag protocol, and combines in the SDK harness. Java and Rust keep one accumulator: an add reads it, adds the input and writes it back. Python sometimes appends a one-input accumulator instead and merges on read. Go keeps the accumulator as a value. Rust builds the `CombineFn` with `Default`, because a `#[derive(State)]` cell has no instance; Java, Python and Go take a `CombineFn` instance in the spec.
 - **Dynamic `Row` state**: Java needs a `RowCoder` with an explicit schema in the state spec, and fails at construction without it. Rust needs the schema from `StatefulDoFn::state_row_schemas` and fails at `validate` without it. Rust also rejects a write of a `Row` with another schema at run time.
 - **Lazy state paging and prefetch**: Java and Rust stream multi-page bag, map, multimap, and set cells page by page (`iter`, `keys_iter`, `get_iter` in Rust) and support background prefetching (`readLater` in Java; `read_later`, `keys_read_later`, `contains_read_later` in Rust).
+
 ## Splittable DoFn
 
 | Capability | Java | Python | Go | TypeScript | **Rust** |
 |---|:--:|:--:|:--:|:--:|:--:|
 | Splittable DoFn | ✅ | ✅ | ✅ | ❌ | ✅ |
 | Watermark estimators | ✅ | ✅ | ✅ | ❌ | ✅ |
-| Dynamic splitting / bundle finalization | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Dynamic splitting / restriction truncation on drain / bundle finalization | ✅ | ✅ | ✅ | ❌ | ✅ |
 
 Notes:
 - **Dynamic splitting in Rust** has three forms:
@@ -164,8 +165,8 @@ Notes:
   - runner-initiated splits of active restrictions. The harness evaluates a `ProcessBundleSplitRequest` against the live `RestrictionTracker`. It returns `primary_roots`, `residual_roots` and channel splits.
 
   The SDF types are in `beam::transforms::sdf`.
+- **Restriction truncation on drain in Rust**: the harness implements `beam:transform:sdf_truncate_sized_restrictions:v1` (`SplittableDoFn::truncate_restriction`), including multi-window split handling and metric attribution to the downstream SDF transform (`sdf_truncate_on_drain` in `ValidatesRunner` on Dataflow streaming).
 - **Bundle finalization in Rust**: a `DoFn`, `StatefulDoFn` or `SplittableDoFn` declares it in its output type (`type Out = WithFinalizer<O>`). Only then does it have `ctx.finalizer(..).register()`, so a missing declaration is a compile error. Java and Python check at run time. Each callback has an expiry, 10 minutes by default, as Java's `BundleFinalizer.afterBundleCommit(expiry, ..)`. The harness gives the finalizer to the stages of an expanded splittable ParDo. It sets `requires_finalization` in `ProcessBundleResponse`, runs the callbacks on `FinalizeBundleRequest` and drops expired callbacks.
-
 
 ## Schemas and types
 
@@ -203,7 +204,7 @@ Decimals:
 | Prism runner | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Dataflow runner | ✅ | ✅ | ✅ | ❌ | ✅ |
 | Flink / Spark runners | ✅ | ✅ | ✅ | 🟡 | 🟡 untested |
-| Live job handle (state, metrics, cancel, wait with timeout) | ✅ | ✅ | 🟡 | 🟡 | ✅ Prism, Dataflow |
+| Live job handle (state, metrics, drain, cancel, wait with timeout) | ✅ | ✅ | 🟡 | 🟡 | ✅ Prism, Dataflow |
 | **Consume** cross-language transforms | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Provide** transforms to other SDKs | ✅ | ✅ | ❌ | ❌ | ✅ |
 | Automated Java expansion service download | ❌ | ✅ | ✅ | ✅ | ✅ |
@@ -218,13 +219,13 @@ Decimals:
 Notes:
 - **Coder versions**: the Rust harness decodes only `beam:coder:windowed_value:v1` and `beam:coder:timer:v1`. A bundle that uses `beam:coder:windowed_value:v2` or `beam:coder:timer:v2` at a data port or a timer family fails at setup.
 - **Worker without rebuilding the pipeline**: Java and Python serialize DoFns into the pipeline proto. Go looks up functions that the user registers by name. Rust uses both paths. A `DoFn`, `StatefulDoFn`, `SplittableDoFn` or `CombineFn` type with `#[derive(Register)]` travels in the pipeline graph as an id and its serialized fields. `Create` carries its elements. The SDK cannot serialize closures and the generic SDK transforms. While a pipeline has any of them, the worker rebuilds it. [static-registration.md](static-registration.md) describes both paths.
-- **Providing** transforms means that the SDK ships an expansion service, so other SDKs can call its transforms. Go and TypeScript have only the generated gRPC stubs, not a server implementation. Rust ships `apache-beam-expansion` and the `beam-expansion-service` binary.
+- **Providing** transforms means that the SDK ships an expansion service, so other SDKs can call its transforms. Go and TypeScript have only the generated gRPC stubs, not a server implementation. Rust ships `apache-beam-expansion` and the `beam-expansion-service`, `beam-gcp-expansion-service`, `beam-kafka-expansion-service`, and `beam-iceberg-expansion-service` binaries.
 - **Consuming** cross-language transforms: the `beam:transforms:xlang:test:*` cases of `ValidateRunnerXlangTest.java` run as Rust pipelines on Prism. They run against the Java test expansion service (`validatesCrossLanguageRunnerJavaServicePrism`). They also run against the Python test expansion service (`validatesCrossLanguageRunnerPythonServicePrism`, which also runs `python_bs4`). See [validates-runner.md](validates-runner.md#cross-language-suites).
 - Java does not download its *own* expansion service, because the downloaded service is the Java expansion service.
-- For all SDKs, Flex Template support is mostly tooling outside this repository, so the source does not show the Go value.
-- **Managed I/O** has the same model as Python. `beam::io::managed::{ManagedRead, ManagedWrite}` expand Java's `beam:transform:managed:v1` with the connector config as YAML (Iceberg, Iceberg CDC read, Kafka, BigQuery, Postgres, MySQL, SQL Server, Delta Lake; constants in `beam::io::managed`, e.g. `managed::ICEBERG`).
+- For all SDKs, Flex Template support is mostly tooling outside this repository, so the source does not show the Go value. Rust also supports Classic Templates through `--template_location` ([containers.md](containers.md#classic-templates)).
+- **Lineage reporting**: `beam::metrics::Lineage` (`Lineage::sources()`, `Lineage::sinks()`) records source and sink identifiers as string-set metrics (`lineage:sources`, `lineage:sinks`). The BigQuery, Bigtable, Kafka and Iceberg connectors report them.
+- **Managed I/O** has the same model as Python. `beam::io::managed::{ManagedRead, ManagedWrite}` expand Java's `beam:transform:managed:v1` with the connector config as YAML. The public connectors are Iceberg, Kafka, BigQuery, Postgres, MySQL, SQL Server and Delta Lake. Their constants are in `beam::io::managed`, for example `managed::ICEBERG`. In the other direction, the Rust GCP, Kafka and Iceberg expansion services also serve Managed I/O URNs (`bigquery_storage_read`, `bigquery_write`, `kafka_read`, `kafka_write`, `iceberg_read`, `iceberg_write`) to other SDKs.
 - **Resource hints**: Rust supports pipeline-level and per-transform hints (`beam:resources:min_ram_bytes:v1`, `beam:resources:cpu_count:v1`, `beam:resources:accelerator:v1`, `beam:resources:max_active_bundles_per_worker:v1`, and custom hints). Set them on `Pipeline` or with `--resource_hints`, or per transform with `.with_resource_hints(...)` / `Pipeline::enter_resource_hints_scope()`. Dataflow uses them to provision worker pools per stage.
-
 
 ## Testing and observability
 
@@ -241,25 +242,25 @@ Notes:
 
 TypeScript has counters and distributions, but no gauge.
 
-In Rust, the `apache-beam-testing` crate contains the assertions (`beam::testing::passert`), `TestStream`, `TestPipeline` and `assert_deterministic_pipeline`, which checks that two builds of a pipeline give the same graph. The `testing` feature enables this crate. `TestPipeline` reads its options from `BEAM_TEST_PIPELINE_OPTIONS`, which is the equivalent of Java's `beamTestPipelineOptions`. After the run, `TestPipeline` verifies that each assertion ran and passed. It panics if you drop it with transforms but without a run (run enforcement, on by default). `TestStream` needs a runner that executes `beam:transform:teststream:v1`, such as Prism. Dataflow does not execute it.
+In Rust, the `apache-beam-testing` crate contains the assertions (`beam::testing::passert`), `TestStream`, `TestPipeline` and `assert_deterministic_pipeline`, which checks that two builds of a pipeline give the same graph. The `testing` feature enables this crate. `TestPipeline` reads its options from `BEAM_TEST_PIPELINE_OPTIONS`, which is the equivalent of Java's `beamTestPipelineOptions`. After the run, `TestPipeline` checks that each assertion ran and passed. It panics if you drop it with transforms but without a run (run enforcement, on by default). `TestStream` needs a runner that executes `beam:transform:teststream:v1`, such as Prism. Dataflow does not execute it.
 
 ## I/O connectors
 
 | Connector | Java | Python | Go | **Rust** |
 |---|:--:|:--:|:--:|:--:|
 | TextIO / FileIO | ✅ | ✅ | ✅ | ✅ |
-| TextIO / FileIO dynamic destinations | ✅ | ✅ | ❌ | ❌ |
+| TextIO / FileIO dynamic destinations | ✅ | ✅ | ❌ | ✅ |
 | Local filesystem | ✅ | ✅ | ✅ | ✅ |
 | GCS (`gs://`) | ✅ | ✅ | ✅ | ✅ |
 | S3 (`s3://`) | ✅ | ✅ | ✅ | 🔜 |
 | Azure Blob | ✅ | ✅ | 🟡 | ❌ |
 | HDFS | ✅ | ✅ | ❌ | ❌ |
 | Pub/Sub | ✅ | ✅ | ✅ xlang | ✅ xlang |
-| BigQuery | ✅ | ✅ xlang | ✅ xlang | ✅ xlang |
-| Bigtable | ✅ | ✅ | ✅ | 🔜 |
-| Kafka | ✅ | ✅ xlang | ✅ xlang | ✅ xlang |
+| BigQuery | ✅ | ✅ xlang | ✅ xlang | ✅ / xlang (Managed) |
+| Bigtable | ✅ | ✅ | ✅ | ✅ |
+| Kafka | ✅ | ✅ xlang | ✅ xlang | ✅ / xlang |
 | JDBC (Postgres, MySQL, SQL Server) | ✅ | ✅ xlang | ✅ xlang | ✅ xlang |
-| Iceberg | ✅ | ✅ xlang | ❌ | ✅ xlang |
+| Iceberg | ✅ | ✅ xlang | ❌ | ✅ (batch read, write) / xlang |
 | Delta Lake (read) | ✅ | ✅ xlang | ❌ | ✅ xlang |
 | Avro | ✅ | ✅ | ✅ | ✅ |
 | Parquet | ✅ | ✅ | ✅ | ✅ |
@@ -270,7 +271,17 @@ Notes:
 - **Pub/Sub**: native in Java and Python (Dataflow streaming). Go and Rust use cross-language SchemaTransforms through an expansion service (`beam:schematransform:org.apache.beam:pubsub_read:v1` / `write:v1`).
 - **File compression**: Rust file sources and sinks support Gzip, Zstd, Deflate (zlib) and Snappy (framing format, `.sz`). They detect the codec from the file extension. Rust reads a compressed file whole and does not split it. Rust does not support Bzip2, xz/LZMA, Zip or LZO. Java `SNAPPY` (`.snappy`) uses a different Snappy format, so these files do not interoperate.
 - **TFRecord**: Rust `beam::io::tfrecord::tfrecordio` (feature `tfrecord`) reads and writes uncompressed and compressed files. Uncompressed, Gzip and Deflate files are byte compatible with TensorFlow and the Java and Python SDKs. TensorFlow does not read Zstd or Snappy files.
-- **BigQuery, Kafka, Iceberg, Delta Lake & JDBC**: native in Java. Python and Rust use them through Managed I/O (`beam.managed.Read/Write` in Python, `beam::io::managed::{ManagedRead, ManagedWrite}` in Rust), which expands the Java SchemaTransforms cross-language. Delta Lake is read-only. Go has no Managed API.
+- **BigQuery**: native in Java (`BigQueryIO`). Python and Go use cross-language Storage Read and Storage Write transforms from the Java SchemaTransform providers (`beam:schematransform:org.apache.beam:bigquery_storage_read:v1` / `bigquery_write:v1`). Rust has Storage Read and Storage Write connectors in `beam::io::gcp::bigquery` (feature `gcp-bigquery`), with `Read<T>`, `ReadRows`, `Write<T>` and `WriteRows` (static and dynamic destinations), and `beam-gcp-expansion-service` serves them to other SDKs (including `{field}` table templates and `DYNAMIC_DESTINATIONS`). The Storage Write API cannot replace the rows of a table. For `WRITE_TRUNCATE`, load jobs and CDC writes, Rust uses `ManagedWrite` with `managed::BIGQUERY`.
+- **Bigtable**: native in Java, Python and Go. Rust has its own connectors in `beam::io::gcp::bigtable` (feature `gcp-bigtable`), with `Read<T>`, `ReadRows`, `Write<T>` and `WriteRows` (static and dynamic destinations). They support app profiles, materialized and authorized views, row filters, key ranges, write flow control and failure outputs, and `beam-gcp-expansion-service` serves them to other SDKs (`beam:schematransform:org.apache.beam:rust:bigtable_read:v1` / `bigtable_write:v1`).
+- **Kafka**: native in Java (`KafkaIO`) and Rust (`beam::io::kafka`, feature `kafka`, on librdkafka). Python and Go use cross-language SchemaTransform providers (`beam:schematransform:org.apache.beam:kafka_read:v1` / `kafka_write:v1`). `beam-kafka-expansion-service` serves the Rust connector to other SDKs. The Rust connector supports:
+  - consumer and producer properties, and Google Cloud Managed Kafka authentication
+  - bounded and unbounded reads, timestamp policies (`CreateTime` with watermark delay, `LogAppendTime`, `ProcessingTime`), dynamic partition discovery, a reshuffle after the read (the `Redistribute` read option), dynamic topic writes, and dead-letter failure outputs
+  - codecs in `beam::io::kafka::codec`: `Raw`, `Utf8`, `Json` (`beam::io::json`), `Avro` (`beam::io::avro::datum`, plain or with a Confluent `SchemaRegistry`), `Proto` (`beam::io::proto` on `prost-reflect`, with maps and groups), `BeamRow`, `Payload` (rows of one field), `Typed` (`Typed::new` on any row codec, also a codec of your own) and `WithMetadata` (keys, headers and timestamps)
+
+  For inline `.proto` schema text, Rust uses `ManagedRead` or `ManagedWrite` with `managed::KAFKA`.
+- **Iceberg**: Rust `beam::io::iceberg::{Write, WriteRows}` (feature `iceberg`) appends a `#[derive(BeamRow)]` struct or a schema row to static or dynamic tables of a REST catalog. It works in batch and streaming. It writes Parquet data files through the SDK file systems and supports vended credentials and BigLake. It commits one snapshot for each table and triggering period. `beam::io::iceberg::{Read, ReadRows}` read one snapshot of a table in batch, with column selection and a filter. `beam-iceberg-expansion-service` serves the read and the write (including `{field}` table templates) to other SDKs, also under the Managed URNs. Upserts and the streaming read go through Managed I/O.
+- **Iceberg, Delta Lake & JDBC**: native in Java. Python and Rust use them through Managed I/O (`beam.managed.Read/Write` in Python, `beam::io::managed::{ManagedRead, ManagedWrite}` in Rust). Managed I/O expands the Java SchemaTransforms cross-language. Iceberg and the JDBC databases support read and write. Delta Lake is read-only. Go has no Managed API.
+- **Dynamic destinations**: Java `FileIO.writeDynamic`, Python `WriteToFiles(destination=..)`, and Rust `with_destination`, `with_routed_input`, and `with_destination_template` route each element to a destination that the element selects across file sinks (`WriteFiles`, `textio`, `parquetio`, `avroio`, `tfrecordio`), BigQuery, Bigtable, Kafka, and Iceberg.
 
 ## Ecosystem
 

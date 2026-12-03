@@ -48,7 +48,7 @@ A test passes only when every registered assertion reports success. [`tests/tran
 
 [`beam/runner-tests/src/pipelines/`](../beam/runner-tests/src/pipelines/) defines pipeline builders (`fn(&TestPipeline)`). Each builder adds transforms and `passert` checks without starting a runner.
 
-[`beam/runner-tests/src/registry.rs`](../beam/runner-tests/src/registry.rs) lists every registered test once in `VALIDATES_RUNNER_TESTS`. Each entry is a `ValidatesRunnerTest { suite, id, build, expect }` where `expect` is `Succeeds`, `FailsWith(&[fragments])`, or `Custom(fn)`.
+[`beam/runner-tests/src/registry.rs`](../beam/runner-tests/src/registry.rs) lists every registered test once in `VALIDATES_RUNNER_TESTS`. Each entry is a `ValidatesRunnerTest { suite, id, build, expect }` where `expect` is `Succeeds`, `FailsWith(&[fragments])`, `Custom(fn)`, or `Drain { ready_counter, check }`.
 
 Both test binaries ([`validates_runner_prism`](../beam/runner-tests/tests/validates_runner_prism/main.rs) and [`validates_runner_dataflow`](../beam/runner-tests/tests/validates_runner_dataflow/main.rs)) call [`run_validates_runner_suite`](../beam/runner-tests/src/suite_harness.rs), which checks `RUNNER_SKIPS` for `(runner, mode)` and prints `libtest` output.
 
@@ -72,7 +72,7 @@ Rust closures do not serialize into the pipeline proto. On a containerized runne
 | `validatesRunnerPrism` | Local Prism | Batch |
 | `validatesRunnerPrismStreaming` | Local Prism | Streaming (`BEAM_STREAMING=true`, `BEAM_PRISM_STREAMING=true`) |
 | `validatesRunnerDataflow` | Dataflow Runner v2 | Batch |
-| `validatesRunnerDataflowStreaming` | Dataflow Runner v2 | Streaming |
+| `validatesRunnerDataflowStreaming` | Dataflow Runner v2 | Streaming (`BEAM_STREAMING=true`, `BEAM_DATAFLOW_STREAMING=true`) |
 | `validatesRunner` / `validatesRunnerStreaming` | Prism alias | Batch / Streaming |
 
 ```bash
@@ -114,7 +114,7 @@ Pass `-Ptests=<list>` to select individual tests. Dataflow runs require `dataflo
 
 ### Rust pipelines calling Java and Python expansion services
 
-[`beam/runner-tests/tests/xlang/`](../beam/runner-tests/tests/xlang/) expands the `beam:transforms:xlang:test:*` URNs from Rust pipelines through the Java or Python test expansion service on Prism. The tests cover `prefix`, `multi_input_output_with_side_input`, `group_by_key`, `co_group_by_key`, `combine_globally`, `combine_per_key`, `flatten`, `partition`, and `python_bs4` PyPI artifact staging:
+[`beam/runner-tests/tests/xlang/`](../beam/runner-tests/tests/xlang/) expands the `beam:transforms:xlang:test:*` URNs from Rust pipelines through the Java or Python test expansion service on Prism, plus `generate_sequence_test.rs` through the Java I/O expansion service. The test-service cases cover `prefix`, `multi_input_output_with_side_input`, `group_by_key`, `co_group_by_key`, `combine_globally`, `combine_per_key`, `flatten`, `partition`, and `python_bs4` PyPI artifact staging:
 
 ```bash
 ./gradlew :sdks:rust:validatesCrossLanguageRunnerJavaServicePrism
@@ -142,6 +142,12 @@ Run the suite tasks of [Gradle Tasks](#gradle-tasks) to get the results. Each ta
 | Dataflow | `group_by_key_large_keys_{10mb,100mb}` | Batch, streaming | Dataflow rejects keys of 10 MiB or larger. |
 | Dataflow | `multimap_state`, `multimap_state_clear_remove`, `multimap_state_empty_after_remove` | Streaming | Streaming Engine lists multimap keys that earlier bundles only appended to, but returns no values unless cleared first. |
 | Dataflow | `bundle_finalization_with_side_input` | Streaming | Streaming Engine sends `FinalizeBundle` only to stages that read a shuffled value stream, not to a stage after `GroupByKey`. |
+| Prism | `sdf_truncate_on_drain` | Batch, streaming | Prism does not support draining jobs. |
+| Dataflow | `sdf_truncate_on_drain` | Batch | Dataflow drains only streaming jobs. |
+
+### Prism watermark estimates
+
+Prism sets the output watermark estimate of a stage from the residuals of the last finished bundle only. It ignores bundles that still run. A splittable `DoFn` must not report a watermark ahead of the outputs that other bundles of the stage still emit. For this reason, a bounded `GenerateSequence` reports no watermark. An unbounded rate-limited `GenerateSequence` that runs as several splits on Prism can still emit elements behind the watermark.
 
 ---
 
@@ -156,8 +162,8 @@ Run the suite tasks of [Gradle Tasks](#gradle-tasks) to get the results. Each ta
 | Static registration | `#[derive(Register)]` on `DoFn`, `SplittableDoFn`, and `CombineFn` built directly from the pipeline graph on the worker |
 | Side inputs | Singleton, iterable, multimap, and map views; keys and entries of keyed views (`MultimapKeysSideInput`); empty, nested, windowed, and triggered views; views read from closures, `DoFn`s, `StatefulDoFn`s, timers, `on_window_expiration`, and `SplittableDoFn`s |
 | State & timers | `ValueState`, `BagState`, `CombiningState`, `MapState`, `SetState`, `MultimapState`, `OrderedListState` (`read_range`, `clear_range`); event-time and processing-time timers and timer families, dynamic tags, looping timers, aligned relative timers (`with_align`), output-timestamp holds and `without_hold`, window-expiration and skew bound checks, `on_window_expiration` (with allowed lateness), `RequiresTimeSortedInput` |
-| Splittable `DoFn` | `GenerateSequence`, `PeriodicImpulse`, self-checkpointing, manual watermark estimators, side inputs across checkpoints, tagged outputs, lifecycle order |
-| Windowing & triggers | `GlobalWindows`, `FixedWindows`, `SlidingWindows`, `Sessions` merging, `OutputTime` policies, windowed `finish_bundle` output; `TestStream` trigger, pane, lateness, and timer tests in [`tests/transforms/test_stream_test.rs`](../beam/runner-tests/tests/transforms/test_stream_test.rs) (2 tests marked `#[ignore]` for Go Prism bug `apache/beam#41075`) |
+| Splittable `DoFn` | `GenerateSequence`, `PeriodicImpulse`, self-checkpointing, manual watermark estimators, side inputs across checkpoints, tagged outputs, lifecycle order, restriction truncation on drain (`sdf_truncate_on_drain`) |
+| Windowing & triggers | `GlobalWindows`, `FixedWindows`, `SlidingWindows`, `Sessions` merging, `OutputTime` policies, windowed `finish_bundle` output; `TestStream` trigger, pane, lateness, and timer tests in [`tests/transforms/test_stream_test.rs`](../beam/runner-tests/tests/transforms/test_stream_test.rs) (2 tests marked `#[ignore]` for Go Prism accumulating-mode bugs, `apache/beam#41443` and follow-ups; 3 other Prism bugs keep 1 ignored test each in `user_metrics_test.rs`, `group_into_batches_test.rs`, and `combine_test.rs`) |
 | Metrics & finalization | `passert` combinators, user counters, distributions, gauges, string sets, bounded tries (attempted vs committed), and bundle finalization callbacks |
 
 [sdk-parity.md](sdk-parity.md) lists the features that the SDK does not support, so the suite has no tests for them.

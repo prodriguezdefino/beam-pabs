@@ -34,7 +34,7 @@ Every public API change follows these rules:
   - One `*_globally` and one `*_per_key` method for each SDK combine function (`.sum_per_key` → `CombinePerKey` with `Sum`). A method returns `Result` when the constructor of its combine function does (`approximate_*`).
   - One method for each set operation (`.intersect_all` → `Sets::intersect_all`).
   - `key_by`, a `WithKeys` with a key function.
-  - `par_do_fn`, a `ParDo` of a closure `DoFn` (`ParDo::from_fn`).
+  - `par_do_fn` and `par_do_fn_with_side_inputs`, a `ParDo` of a closure `DoFn` (`ParDo::from_fn`).
   - `fold_globally` and `fold_per_key`, a combine with `FoldCombineFn`.
   - `fold_values`, a `GroupByKey` followed by a `ParDo` that folds the values of each key. It has no merge function.
   - `par_do_batch`, a composite of `BatchElements` and a `ParDo` of a `BatchedDoFn`. `par_do_batch_elementwise` adds an `ExplodeBatch` step that emits each output element.
@@ -57,6 +57,8 @@ Write functional, data-oriented, idiomatic Rust that follows current practice.
 - **Small generic surface.** Prefer `impl Trait` and generics over `dyn Trait` unless type erasure is necessary. Keep trait bounds at the point of use.
 - **Reuse first.** Before you write a codec, a format mapping, a client, a retry loop or a helper, search for one that exists. Search the workspace and `Cargo.lock`. Use the first of these that fits: code in the workspace, a feature of a dependency that the workspace has, a maintained crate, new code. For Google services, look at the Google client libraries first. A format mapping (`Row` to and from bytes) goes in a format crate under `beam/io/`, and a connector only adapts it. Code that two crates need goes in the crate that both use.
 - **Current Rust.** Use the workspace edition and its idioms: `let`-`else`, `async fn` in traits where it fits, `std::sync::LazyLock` instead of `lazy_static`. Code must pass `./gradlew :sdks:rust:check` with no warnings.
+- **Imports.** Hoist types and functions into top-level `use` imports. Do not write deep inline paths such as `crate::a::b::Type` in signatures, struct fields or function bodies. Keep short qualified prefixes (`crate::Result`, `std::io::Result`, `module::Item`) only when they prevent a name clash.
+- **Tests in `tests/`.** Put tests in the `tests` directory of the crate, not in a `#[cfg(test)]` module in `src`. To test an internal module, make it `#[doc(hidden)] pub` and keep the user API unchanged.
 - **Test layout.** Cargo builds each top-level entry of `tests/` as one binary. Make one binary for each area of `src` (`tests/<area>/main.rs`, one submodule per topic). Keep tests that start a runtime, a mock server or Prism in a different binary from fast pure tests. Put helpers in a `common.rs` submodule of the binary that uses them.
 - **No `unsafe` shortcuts.** `unsafe_code` is denied workspace-wide. Use `unsafe` only for FFI or OS calls without a safe API, with `#[expect(unsafe_code, reason = "...")]`, a `// SAFETY:` comment, and checked struct drop order.
 - **Test placement.** Some transforms and combine functions are built from other transforms. Test them with unit tests in their crate and with Prism tests in `runner-tests/tests`. Add a ValidatesRunner test only for a feature that a runner must support. These features are primitive transforms, combine lifting, state and timers, windowing, and coders that cross the Fn API.
@@ -64,7 +66,7 @@ Write functional, data-oriented, idiomatic Rust that follows current practice.
 
 ## Lint checks
 
-`./gradlew :sdks:rust:check` runs rustfmt and clippy with `-D warnings`, so each lint below fails the build. The lints are in `[workspace.lints]` of [`Cargo.toml`](../Cargo.toml), and each crate turns them on with `[lints] workspace = true`. The generated `apache-beam-model` crate is the only exception. Reviewers check the other rules.
+`./gradlew :sdks:rust:check` runs rustfmt, clippy with `-D warnings`, and `pythonScriptsTest`, so each lint below fails the build. The lints are in `[workspace.lints]` of [`Cargo.toml`](../Cargo.toml), and each crate turns them on with `[lints] workspace = true`. The generated `apache-beam-model` crate is the only exception. Reviewers check the other rules.
 
 | Rule | Lints |
 |---|---|
@@ -73,7 +75,8 @@ Write functional, data-oriented, idiomatic Rust that follows current practice.
 | Pattern matching | `match_bool`, `match_wildcard_for_single_variants`, `manual_let_else`, `redundant_else`, `if_not_else` |
 | Avoid locks | `await_holding_lock` (clippy default) |
 | No `unsafe` without `// SAFETY:` | `unsafe_code`, `undocumented_unsafe_blocks` |
-| Current Rust | `uninlined_format_args`, `manual_let_else`, `semicolon_if_nothing_returned` |
+| Current Rust | `uninlined_format_args`, `semicolon_if_nothing_returned` |
+| Clean lifetimes and imports | `unused_lifetimes`, `single_use_lifetimes`, `unused_import_braces`, `unused_macro_rules` |
 | One public path per item | `unreachable_pub`, `unused_qualifications` |
 | No leftover debug code | `dbg_macro`, `todo` |
 | Formatting | rustfmt with [`rustfmt.toml`](../rustfmt.toml) (100 columns) |

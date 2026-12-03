@@ -126,7 +126,7 @@ The two side-input joins look up `bidder % side_input_row_count` in a table of `
 
 ## BigQuery Summary
 
-With `--export_summary_to_bigquery`, the launcher runs one more batch job after the suite. The job appends one row for each query to `--bigquery_table` through the cross-language BigQuery write (`CREATE_IF_NEEDED`, `WRITE_APPEND`) and uses `--expansion_service`.
+With `--export_summary_to_bigquery`, the launcher runs one more batch job after the suite. The job appends one row for each query to `--bigquery_table` with the BigQuery Storage Write connector (`CREATE_IF_NEEDED`, `WRITE_APPEND`).
 
 | Column | Value |
 |---|---|
@@ -159,16 +159,16 @@ With `--source_type=PUBSUB` or `KAFKA`, events travel through a topic. `--pubsub
 | `--kafka_topic=<t>`, `--bootstrap_servers=<host:port,...>` | Kafka publisher and query |
 | `--kafka_results_topic=<t>` | `--sink_type=KAFKA` |
 | `--google_managed_kafka_auth` | Kafka read and write on Google Cloud Managed Service for Apache Kafka (SASL OAUTHBEARER) |
-| `--expansion_service=<host:port>` | Instead of the default Java expansion service |
+| `--expansion_service=<host:port>` | Pub/Sub, instead of the default Java expansion service |
 
 - A query job that reads a topic needs `--streaming`. `PUBLISH_ONLY` also runs in batch.
 - Events are the bytes of the Java Nexmark `Event.CODER`. Results are their text form, UTF-8.
 - The Pub/Sub publisher sets the `id` attribute and, unless `--use_pubsub_publish_time`, the `timestamp` attribute, so event time equals generator time. With the publish time, also set `--use_wallclock_event_time`.
-- The transforms are cross-language. The graph build needs Java and the expansion service.
+- The Pub/Sub transforms are cross-language. The graph build needs Java and the expansion service. The Kafka transforms are the Kafka connector of the Rust SDK.
 - The launcher does not create or delete topics or subscriptions. Create them before the run. A missing name stops the launcher before it submits a job.
 - Results go to `--pubsub_results_topic`, not to the event topic, so a `COMBINED` query does not read them back as events.
 - A message that is not an event increments the `nexmark/decode_errors` counter, and the read drops it. It does not increment `fatal`, which makes the streaming monitor cancel the job.
-- The Kafka transforms carry no record timestamps, so each event read from Kafka gets its own `date_time` as timestamp. The reader starts at the earliest offset: use a new or empty topic for each run.
+- The record timestamp is the time of the publisher, so each event read from Kafka gets its own `date_time` as timestamp. The reader starts at the earliest offset: use a new or empty topic for each run.
 - Run Pub/Sub and Kafka with `--use_wallclock_event_time`, so event times are near the read time. For Pub/Sub, also use `--is_rate_limited` and seek the subscription to the current time before a run. Without rate limits the publisher sends all events in one burst.
 - The read watermark of a topic does not pass the last windows after the input stops. Their results come during the drain, so the runtime of a topic run includes the drain.
 
@@ -240,7 +240,7 @@ A batch job runs to its end. A streaming job is polled every 15 seconds, and the
 | `--stream_timeout` seconds passed since the first event. | Cancel. | `TIMEOUT` |
 | The [run-time limit](#run-time-limit) passed. This rule comes first. | Cancel. | `OK (running time)` |
 
-After the drain or cancel request of this rule, the next query starts at once. The stopped job ends in the background, and the launcher waits up to 10 minutes for it before it prints the table. The row takes the final metrics of the job: a drain closes the windows that the watermark did not pass, and their results count. A job that does not end in that time keeps the figures of the last poll. A COMBINED publisher also ends in the background. The launcher only logs its end state.
+After the drain or cancel request of the `--num_events` completion rule (`OK`), the next query starts at once. The stopped job ends in the background, and the launcher waits up to 10 minutes for it before it prints the table. The row takes the final metrics of the job: a drain closes the windows that the watermark did not pass, and their results count. A job that does not end in that time keeps the figures of the last poll. Rules that cancel on run-time limit or timeout wait for final metrics before the next query starts. A COMBINED publisher also ends in the background. The launcher only logs its end state.
 
 With at least 9 polls over at least 2 minutes, `Events(/sec)` is the steady-state rate: a least-squares fit over the middle third of the polls. Prism ends a finite streaming job by itself, so on Prism the job usually ends before the drain rule applies.
 
@@ -250,7 +250,7 @@ The unbounded source holds events back (`--prob_delayed_event`, `--occasional_de
 
 ## Dataflow Notes
 
-- `-PusePublicIps=false`, or `--no_use_public_ips` in `-PextraArgs`, gives the workers private IPs only. The subnetwork then needs Private Google Access. Cross-language jobs (Pub/Sub, Kafka, BigQuery) pull the Java container from Docker Hub, so they need public IPs or NAT.
+- `-PusePublicIps=false`, or `--no_use_public_ips` in `-PextraArgs`, gives the workers private IPs only. The subnetwork then needs Private Google Access. Cross-language jobs (Pub/Sub) pull the Java container from Docker Hub, so they need public IPs or NAT.
 - Query 10 waits on shuffle writes and on GCS files, not on CPU.
 
 ## Differences from Java Nexmark
@@ -261,7 +261,7 @@ Beam CI runs Java Nexmark with the `DIRECT` source and the `DEVNULL` sink only. 
 |---|---|---|
 | `WinningBids` (Queries 4, 6, 9) | Stateful DoFn with an event-time timer | Custom merging window. Perf numbers do not compare; output does. |
 | Side-input table flags | `--side_input_type`, `--side_input_url`, `--side_input_num_shards` | Configuration fields only |
-| BigQuery summary | One table, one row for each query | Removed. Its last version wrote one table for each query. `timestamp`, `runtimeSec`, `eventsPerSec` and `numResults` match it; the other columns use the JSON names of `NexmarkPerf`. |
+| BigQuery summary | One table, one row for each query | No BigQuery summary. `timestamp`, `runtimeSec`, `eventsPerSec` and `numResults` keep the standard names; the other columns use the JSON names of `NexmarkPerf`. |
 | Pub/Sub results | `--pubsub_results_topic` | The event topic |
 | A message that is not an event | `decode_errors`, dropped | Fails the bundle |
 | Avro files | Fixed schema with the Java field names | Schema by reflection. The files of one launcher do not promise to be readable by the other. |

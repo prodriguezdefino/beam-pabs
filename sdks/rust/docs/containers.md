@@ -96,7 +96,7 @@ Workers resolve file paths inside their containers. Write to a location that the
 
 ### Debug info
 
-The worker build moves the line tables of the binary to `<bin>.debug` next to it. The binary keeps its symbols and a build ID. The runner copies a staged binary into each container, and the page cache of that copy counts as container memory. A `388 MB` Kafka benchmark binary becomes `83 MB`, which removes about `300 MiB` from each worker container. A pre-baked image loads only the pages that the process reads, so it gets a smaller image but little memory change.
+The worker build moves the line tables of the binary to `<bin>.debug` next to it. The binary keeps its symbols and a build ID. The runner copies a staged binary into each container, and the page cache of that copy counts as container memory. A `388 MB` Kafka benchmark binary becomes `83 MB`, which removes about `300 MiB` from each worker container. A pre-baked image loads only the pages that the process reads, so it gets a smaller image but little memory change. For Kafka pipelines, size container memory and `librdkafka` queue settings together (see [native-connectors.md](native-connectors.md#reading-topics)).
 
 | Build | Flag | Backtrace on a worker |
 |---|---|---|
@@ -168,7 +168,8 @@ The image is `<root>/beam_rust_expansion_service:<tag>`.
 | `docker-tag` | Tag of the image. Defaults to the SDK version. |
 | `baseImage` | Image to build on. Defaults to `<root>/beam_rust_sdk:<tag>`, which must exist locally for the same architecture. |
 | `exampleArch` | `amd64` (default) or `arm64`, for both the binary and the image. |
-| `expansionPackage`, `expansionBin` | The crate and binary to bake. Default: `apache-beam-expansion` and `beam-expansion-service`. |
+| `expansionBin` | The binary to bake (Gradle resolves its crate from `cargo metadata`). Default: `beam-expansion-service`. |
+| `push-containers` | Push the built image to `docker-repository-root` when set. |
 
 Start the expansion service from the image. `--docker-image` names the image that runners start for the transforms that it expands:
 
@@ -179,6 +180,30 @@ docker run -p 8097:8097 --entrypoint /opt/apache/beam/worker_binary \
 ```
 
 A runner starts the same image with its default entrypoint, `boot`. A job from a driver of another SDK has no Rust options snapshot. In that case, `boot` starts the binary without `--options_file`.
+
+### Connector expansion services
+
+The native I/O connectors each ship a container image built with the same properties (`*DataflowImage` builds and pushes `linux/amd64` for Dataflow):
+
+| Task | Image name | Connectors |
+|---|---|---|
+| `gcpExpansionServiceImage` | `beam_rust_gcp_expansion_service` | BigQuery Storage Read and Write, Bigtable ([`beam/io/gcp/expansion-service`](../beam/io/gcp/expansion-service)) |
+| `kafkaExpansionServiceImage` | `beam_rust_kafka_expansion_service` | Kafka read and write ([`beam/io/kafka/expansion-service`](../beam/io/kafka/expansion-service)) |
+| `icebergExpansionServiceImage` | `beam_rust_iceberg_expansion_service` | Iceberg batch read and write ([`beam/io/iceberg/expansion-service`](../beam/io/iceberg/expansion-service)) |
+| `icebergBenchmarkExpansionServiceDataflowImage` | `beam_rust_iceberg_benchmark_expansion_service` | Combined Kafka and Iceberg expansion service for `icebergBenchmark` |
+
+The BigQuery and Iceberg providers read table schemas during expansion, so they need Google Cloud credentials:
+
+```bash
+ADC=$HOME/.config/gcloud/application_default_credentials.json
+docker run -p 8097:8097 -v $ADC:/creds.json:ro \
+  -e GOOGLE_APPLICATION_CREDENTIALS=/creds.json \
+  --entrypoint /opt/apache/beam/worker_binary \
+  apache/beam_rust_gcp_expansion_service:<sdk version> \
+  --port 8097 --docker-image apache/beam_rust_gcp_expansion_service:<sdk version>
+```
+
+Workers on Dataflow use the credentials of the worker service account. Prism mounts the file in `GOOGLE_APPLICATION_CREDENTIALS` into the containers that it starts.
 
 ## Classic templates
 
@@ -234,7 +259,7 @@ gcloud dataflow flex-template run "wordcount-$(date +%s)" \
   --parameters=output=gs://<bucket>/counts,sdk_container_image=$IMAGE
 ```
 
-[`metadata.json`](../examples/wordcount/metadata.json) declares the template parameters. The `sdk_container_image` parameter tells the workers to use the same image.
+[`metadata.json`](../examples/wordcount/metadata.json) declares the example parameters (`input` and `output`). Pass `sdk_container_image` as a standard Dataflow pipeline option so the workers use the same image.
 
 ## Troubleshooting
 
