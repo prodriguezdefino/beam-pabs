@@ -33,6 +33,7 @@ members = [
     "beam/io/avro",
     "beam/io/proto",
     "beam/io/json",
+    "beam/io/iceberg",
     "beam/io/tfrecord",
     "beam/test-utils",
     "beam/harness",
@@ -173,6 +174,10 @@ parquet = { version = "58.4.1", default-features = false, features = ["arrow", "
 arrow-avro = { version = "58.4.1", default-features = false, features = ["deflate", "snappy", "zstd"] }
 # Avro schema parser of the direct datum encoder (apache-beam-io-avro). iceberg uses the same version.
 apache-avro = { version = "0.21.0", default-features = false }
+iceberg = "0.11.0"
+iceberg-catalog-rest = "0.11.0"
+# The trait objects of the `iceberg` storage API need `typetag`.
+typetag = "0.2"
 proptest = "1"
 
 # Internal workspace crates
@@ -189,6 +194,7 @@ beam_io_gcp = { package = "apache-beam-io-gcp", path = "beam/io/gcp", version = 
 beam_runner_dataflow = { package = "apache-beam-runner-dataflow", path = "beam/runners/dataflow", version = "2.79.0-SNAPSHOT" }
 beam_ml = { package = "apache-beam-ml", path = "beam/ml", version = "2.79.0-SNAPSHOT" }
 beam_io_managed = { package = "apache-beam-io-managed", path = "beam/io/managed", version = "2.79.0-SNAPSHOT" }
+beam_io_iceberg = { package = "apache-beam-io-iceberg", path = "beam/io/iceberg", version = "2.79.0-SNAPSHOT" }
 beam_io_arrow = { package = "apache-beam-io-arrow", path = "beam/io/arrow", version = "2.79.0-SNAPSHOT" }
 beam_io_parquet = { package = "apache-beam-io-parquet", path = "beam/io/parquet", version = "2.79.0-SNAPSHOT" }
 beam_io_avro = { package = "apache-beam-io-avro", path = "beam/io/avro", version = "2.79.0-SNAPSHOT" }
