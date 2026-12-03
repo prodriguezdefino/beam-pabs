@@ -385,7 +385,6 @@ dependencies = [
  "apache-beam-io-file",
  "apache-beam-model",
  "apache-beam-test-utils",
- "arrow-ipc",
  "bytes",
  "chrono",
  "clap",
