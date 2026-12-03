@@ -40,7 +40,6 @@ pub(super) const APPEND_RETRY: Backoff = Backoff {
 };
 
 /// Finalize, flush and commit: 3 retries, with waits of at most a minute.
-#[expect(dead_code, reason = "used in 56-2b")]
 pub(super) const CALL_RETRY: Backoff = Backoff {
     attempts: 4,
     initial: Duration::from_secs(1),

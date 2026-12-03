@@ -391,7 +391,6 @@ fn message_bytes(encoded: EncodedData, options: &IpcWriteOptions) -> beam::Resul
 /// How an exactly-once write of an unbounded input assigns batches to shards. Each shard
 /// writes to its own buffered stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(dead_code, reason = "used in 56-2b")]
 pub(super) enum Sharding {
     /// One shard for each DoFn copy, so the streams follow the parallelism of the workers.
     Auto,
@@ -402,7 +401,6 @@ pub(super) enum Sharding {
 /// Converts elements into Arrow batches before the shuffle of an exactly-once write, and emits
 /// each batch with a shard key. All batches of a bundle take the same shard, so a shard gets
 /// few large batches.
-#[expect(dead_code, reason = "used in 56-2b")]
 pub(super) struct EncodeFn<C, T> {
     destination: SingletonView<Destination>,
     codec: C,
@@ -417,7 +415,6 @@ pub(super) struct EncodeFn<C, T> {
 }
 
 impl<C, T> EncodeFn<C, T> {
-    #[expect(dead_code, reason = "used in 56-2b")]
     pub(super) fn new(
         destination: SingletonView<Destination>,
         codec: C,
@@ -443,7 +440,6 @@ impl<C, T> EncodeFn<C, T> {
 
 impl<C: WriteCodec<T>, T: 'static> EncodeFn<C, T> {
     /// Converts the buffered elements: the elements that do not convert, then the batches.
-    #[expect(dead_code, reason = "used in 56-2b")]
     fn flush(&mut self) -> beam::Result<Vec<EncodeOut>> {
         let Some(encoder) = &self.encoder else {
             return Ok(Vec::new());
@@ -484,7 +480,6 @@ impl<C: Clone, T> Clone for EncodeFn<C, T> {
 }
 
 /// A batch with its shard key, or a row that does not convert.
-#[expect(dead_code, reason = "used in 56-2b")]
 type EncodeOut = Result<(i64, EncodedBatch), Row>;
 
 impl<C: WriteCodec<T>, T: DefaultCoder> DoFn for EncodeFn<C, T> {
@@ -533,7 +528,6 @@ impl<C: WriteCodec<T>, T: DefaultCoder> DoFn for EncodeFn<C, T> {
 
 /// A random number without a random number crate. Shards must be well spread, not
 /// unpredictable.
-#[expect(dead_code, reason = "used in 56-2b")]
 pub(super) fn random() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     std::collections::hash_map::RandomState::new()
@@ -544,7 +538,6 @@ pub(super) fn random() -> u64 {
 /// Opens one batch writer for each table and window of a routed exactly-once write of an
 /// unbounded input. Each writer takes the next shard of its table, so a table has at most
 /// `sharding.shards()` buffered streams.
-#[expect(dead_code, reason = "used in 56-2b")]
 pub(super) struct EncodeBatchSink<C, T> {
     tables: TableLoader,
     codec: C,
@@ -554,7 +547,6 @@ pub(super) struct EncodeBatchSink<C, T> {
 }
 
 impl<C, T> EncodeBatchSink<C, T> {
-    #[expect(dead_code, reason = "used in 56-2b")]
     pub(super) fn new(
         tables: TableLoader,
         codec: C,
@@ -572,7 +564,6 @@ impl<C, T> EncodeBatchSink<C, T> {
 }
 
 /// Converts the rows of one table into batches and keeps them until the writer closes.
-#[expect(dead_code, reason = "used in 56-2b")]
 pub(super) struct EncodeBatchWriter<C, T> {
     key: (Vec<u8>, i64),
     codec: C,
@@ -583,7 +574,6 @@ pub(super) struct EncodeBatchWriter<C, T> {
 }
 
 impl<C: WriteCodec<T>, T: 'static> EncodeBatchWriter<C, T> {
-    #[expect(dead_code, reason = "used in 56-2b")]
     fn encode_buffered(&mut self, failures: &mut Vec<Row>) -> beam::Result {
         if self.rows.is_empty() {
             return Ok(());
@@ -670,7 +660,6 @@ impl<C: WriteCodec<T>, T: DefaultCoder> DestinationWriter for EncodeBatchWriter<
 
 /// Emits each batch of a closed batch writer with the shard key of its writer.
 #[derive(Clone)]
-#[expect(dead_code, reason = "used in 56-2b")]
 pub(super) struct SplitBatchesFn;
 
 impl DoFn for SplitBatchesFn {
