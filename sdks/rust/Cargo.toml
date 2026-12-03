@@ -43,6 +43,7 @@ members = [
     "beam/testing",
     "beam/runner-tests",
     "examples/*",
+    "benchmarks/*",
 ]
 exclude = [
     "examples/build",
