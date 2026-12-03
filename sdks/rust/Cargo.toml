@@ -26,6 +26,7 @@ members = [
     "beam/io/file",
     "beam/io/gcp",
     "beam/io/gcp/core",
+    "beam/io/gcp/expansion-service",
     "beam/io/gcp/googleapis",
     "beam/ml",
     "beam/io/managed",
@@ -44,7 +45,10 @@ members = [
     "beam/testing",
     "beam/runner-tests",
     "examples/*",
-    "benchmarks/*",
+    "benchmarks/nexmark",
+    "benchmarks/watermark_latency",
+    "benchmarks/io/support",
+    "benchmarks/io/*/rust",
 ]
 exclude = [
     "examples/build",
@@ -201,6 +205,7 @@ beam_runner_prism = { package = "apache-beam-runner-prism", path = "beam/runners
 beam_testing = { package = "apache-beam-testing", path = "beam/testing", version = "2.79.0-SNAPSHOT" }
 beam_test_utils = { package = "apache-beam-test-utils", path = "beam/test-utils", version = "2.79.0-SNAPSHOT" }
 beam_derive = { package = "apache-beam-derive", path = "beam/derive", version = "2.79.0-SNAPSHOT" }
+beam_benchmark_io = { package = "apache-beam-benchmark-io", path = "benchmarks/io/support", version = "2.79.0-SNAPSHOT" }
 
 # Keep file:line in panic backtraces without full DWARF debug info.
 [profile.dev]

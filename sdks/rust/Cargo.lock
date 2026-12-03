@@ -180,6 +180,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "apache-beam-benchmark-bigtable"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "apache-beam-benchmark-io",
+ "clap",
+ "serde",
+ "tokio",
+]
+
+[[package]]
+name = "apache-beam-benchmark-io"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "clap",
+ "serde",
+]
+
+[[package]]
 name = "apache-beam-core"
 version = "2.79.0-SNAPSHOT"
 dependencies = [
@@ -405,6 +425,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "apache-beam-io-gcp-expansion-service"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "apache-beam-expansion",
+ "bytes",
+ "tokio",
+]
+
+[[package]]
 name = "apache-beam-io-gcp-googleapis"
 version = "2.79.0-SNAPSHOT"
 dependencies = [
@@ -604,7 +634,9 @@ dependencies = [
  "serde",
  "tempfile",
  "tokio",
+ "tokio-stream",
  "tonic",
+ "tonic-prost",
  "tracing",
 ]
 
