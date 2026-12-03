@@ -126,6 +126,7 @@ candle-transformers = "0.11.0"
 tokenizers = { version = "0.22.2", default-features = false, features = ["fancy-regex"] }
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "ndarray", "load-dynamic"] }
 wiremock = "0.6"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
 thiserror = "2"
