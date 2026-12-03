@@ -19,8 +19,8 @@
 
 //! Google Cloud Platform file systems and I/O connectors.
 //!
-//! Each module is a feature: `gcs`, `pubsub`, `options` and `secret-manager` (all on by
-//! default; the `beam` facade enables them with `gcp-gcs` and `gcp-pubsub`).
+//! Each module is a feature: `gcs`, `bigquery`, `bigtable`, `pubsub`, `options` and `secret-manager` (all on by
+//! default; the `beam` facade enables them with `gcp-gcs`, `gcp-bigquery`, `gcp-bigtable` and `gcp-pubsub`).
 //!
 //! With `gcs`, linking this crate registers the `"gs"` scheme with the global file system registry
 //! through [`inventory`]. To register explicitly:
@@ -32,6 +32,10 @@
 
 pub use beam_gcp_core::{auth, runtime};
 
+#[cfg(feature = "bigquery")]
+pub mod bigquery;
+#[cfg(feature = "bigtable")]
+pub mod bigtable;
 #[cfg(feature = "gcs")]
 pub mod gcs;
 #[cfg(feature = "options")]

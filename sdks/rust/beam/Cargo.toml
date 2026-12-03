@@ -49,6 +49,10 @@ fluent = ["dep:beam_fluent"]
 io-file = ["dep:beam_io_file"]
 # Google Cloud: one feature per connector, each with only its own dependencies.
 gcp-gcs = ["dep:beam_io_gcp", "beam_io_gcp/gcs", "beam_io_gcp/options", "beam_io_gcp/secret-manager", "io-file"]
+# BigQuery Storage Read API reads and Storage Write API writes. They pull in arrow-rs
+# and the BigQuery clients.
+gcp-bigquery = ["dep:beam_io_gcp", "beam_io_gcp/bigquery", "beam_io_gcp/options", "beam_io_gcp/secret-manager", "beam_core/destination-cache"]
+gcp-bigtable = ["dep:beam_io_gcp", "beam_io_gcp/bigtable", "beam_io_gcp/options", "beam_io_gcp/secret-manager"]
 gcp-pubsub = ["dep:beam_io_gcp", "beam_io_gcp/pubsub", "beam_io_gcp/options", "beam_io_gcp/secret-manager", "external"]
 # The native Iceberg read and write, in `beam::io::iceberg`. Off by default: it pulls in the `iceberg`
 # crates.
@@ -63,6 +67,9 @@ avro = ["dep:beam_io_avro", "arrow", "io-file"]
 proto = ["dep:beam_io_proto"]
 # Beam schemas and rows to and from JSON. Off by default.
 json = ["dep:beam_io_json"]
+# The Kafka connector on librdkafka, in `beam::io::kafka`. Off by default: it builds
+# librdkafka and OpenSSL from source.
+kafka = ["dep:beam_io_kafka", "avro", "json", "proto"]
 # TFRecord files. Off by default.
 tfrecord = ["dep:beam_io_tfrecord", "io-file"]
 derive = ["beam_core/derive"]
@@ -106,6 +113,7 @@ beam_io_parquet = { workspace = true, optional = true }
 beam_io_avro = { workspace = true, optional = true }
 beam_io_proto = { workspace = true, optional = true }
 beam_io_json = { workspace = true, optional = true }
+beam_io_kafka = { workspace = true, optional = true }
 beam_io_tfrecord = { workspace = true, optional = true }
 beam_runner_prism = { workspace = true, optional = true }
 beam_testing = { workspace = true, optional = true }
