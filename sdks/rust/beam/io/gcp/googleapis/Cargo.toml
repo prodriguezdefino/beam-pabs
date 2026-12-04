@@ -31,6 +31,7 @@ doctest = false
 
 [features]
 # One feature per root proto. build.rs generates only the packages of the enabled features.
+bigquery-storage = []
 
 [dependencies]
 prost = { workspace = true }
