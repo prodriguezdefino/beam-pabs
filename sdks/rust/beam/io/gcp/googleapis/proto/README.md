@@ -21,7 +21,9 @@
 
 The `google/` tree is a copy of files from [googleapis/googleapis](https://github.com/googleapis/googleapis) at commit `dff1cd0c7ff8c26ff4c9f7a87cbe175fb5124d4e`. Do not edit the files. They keep their original Apache-2.0 headers.
 
-The tree holds the shared `google/api`, `google/rpc`, and `google/type` imports used by the Google Cloud connector protos.
+The tree has the BigQuery Storage root proto and its googleapis imports:
+
+- `google/cloud/bigquery/storage/v1/storage.proto` (cargo feature `bigquery-storage`)
 
 The `google/protobuf/*.proto` imports come from the include directory of `protoc`. [`build.rs`](../build.rs) generates the clients of the enabled features only.
 
