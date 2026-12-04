@@ -23,10 +23,16 @@
 use std::path::PathBuf;
 
 /// The cargo feature of each root proto, as cargo gives it to build scripts.
-const ROOTS: &[(&str, &str)] = &[(
-    "CARGO_FEATURE_BIGQUERY_STORAGE",
-    "google/cloud/bigquery/storage/v1/storage.proto",
-)];
+const ROOTS: &[(&str, &str)] = &[
+    (
+        "CARGO_FEATURE_BIGTABLE",
+        "google/bigtable/v2/bigtable.proto",
+    ),
+    (
+        "CARGO_FEATURE_BIGQUERY_STORAGE",
+        "google/cloud/bigquery/storage/v1/storage.proto",
+    ),
+];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let proto_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?).join("proto");
