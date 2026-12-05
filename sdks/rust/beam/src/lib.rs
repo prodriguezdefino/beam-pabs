@@ -62,10 +62,17 @@ pub use beam_model as model;
 #[cfg(feature = "fluent")]
 pub use beam_fluent as fluent;
 
+#[cfg(feature = "external")]
+pub use beam_external as external;
+
+/// Logging setup for pipeline binaries.
 #[cfg(feature = "harness")]
 pub mod logging {
     pub use beam_harness::logging::init_logging;
 }
+
+#[cfg(feature = "expansion")]
+pub use beam_expansion as expansion;
 
 #[cfg(feature = "testing")]
 pub use beam_testing as testing;
@@ -77,8 +84,31 @@ pub mod io {
     #[cfg(feature = "io-file")]
     pub use beam_io_file as file;
 
+    /// Beam schema and `Row` bridge to Apache Arrow.
+    #[cfg(feature = "arrow")]
+    pub use beam_io_arrow as arrow;
     #[cfg(feature = "gcp-gcs")]
     pub use beam_io_gcp as gcp;
+    /// Managed I/O: `beam::io::managed::ManagedRead::new(managed::ICEBERG)`.
+    #[cfg(feature = "managed")]
+    pub use beam_io_managed as managed;
+
+    /// Avro I/O. The transforms are in `beam::io::avro::avroio`.
+    #[cfg(feature = "avro")]
+    pub use beam_io_avro as avro;
+    /// Parquet I/O. The transforms are in `beam::io::parquet::parquetio`.
+    #[cfg(feature = "parquet")]
+    pub use beam_io_parquet as parquet;
+
+    /// Beam schema and `Row` bridge to JSON: `beam::io::json::JsonReader` and `write_json`.
+    #[cfg(feature = "json")]
+    pub use beam_io_json as json;
+    /// Beam schema and `Row` bridge to Protocol Buffers: `beam::io::proto::ProtoSchema`.
+    #[cfg(feature = "proto")]
+    pub use beam_io_proto as proto;
+    /// TFRecord I/O. The transforms are in `beam::io::tfrecord::tfrecordio`.
+    #[cfg(feature = "tfrecord")]
+    pub use beam_io_tfrecord as tfrecord;
 }
 
 pub mod runners {
@@ -121,6 +151,8 @@ mod link {
     #[cfg(feature = "prism")]
     pub(crate) use beam_runner_prism as _;
 
+    #[cfg(feature = "expansion")]
+    pub(crate) use beam_expansion as _;
     #[cfg(feature = "ml")]
     pub(crate) use beam_ml as _;
 }
