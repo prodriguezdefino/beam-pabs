@@ -27,6 +27,7 @@ description = "Apache Beam Rust SDK umbrella crate"
 
 [lib]
 name = "beam"
+test = false
 
 # A pipeline needs a runner, the Fn API worker harness, the connectors it reads
 # and writes with, and the schema derive. Cargo links transitive crates but does
@@ -48,7 +49,33 @@ fluent = ["dep:beam_fluent"]
 io-file = ["dep:beam_io_file"]
 # Google Cloud: one feature per connector, each with only its own dependencies.
 gcp-gcs = ["dep:beam_io_gcp", "beam_io_gcp/gcs", "beam_io_gcp/options", "beam_io_gcp/secret-manager", "io-file"]
+# Managed I/O (Iceberg, Kafka, BigQuery, JDBC, Delta Lake) through the Java expansion
+# service. On by default because the crate is small.
+managed = ["dep:beam_io_managed", "external"]
+# Columnar formats with arrow-rs. Off by default: they pull in arrow and codec crates.
+arrow = ["dep:beam_io_arrow"]
+parquet = ["dep:beam_io_parquet", "arrow", "io-file"]
+avro = ["dep:beam_io_avro", "arrow", "io-file"]
+proto = ["dep:beam_io_proto"]
+# Beam schemas and rows to and from JSON. Off by default.
+json = ["dep:beam_io_json"]
+# TFRecord files. Off by default.
+tfrecord = ["dep:beam_io_tfrecord", "io-file"]
 derive = ["beam_core/derive"]
+# Machine learning inference and hardware acceleration
+ml = ["dep:beam_ml"]
+ml-remote = ["ml", "beam_ml/remote"]
+ml-candle = ["ml", "beam_ml/candle"]
+ml-candle-cuda = ["ml", "beam_ml/candle-cuda"]
+ml-candle-metal = ["ml", "beam_ml/candle-metal"]
+ml-onnx = ["ml", "beam_ml/onnx"]
+ml-onnx-dynamic = ["ml", "beam_ml/onnx-dynamic"]
+ml-onnx-cuda = ["ml", "beam_ml/onnx-cuda"]
+ml-onnx-tensorrt = ["ml", "beam_ml/onnx-tensorrt"]
+ml-onnx-coreml = ["ml", "beam_ml/onnx-coreml"]
+ml-onnx-download = ["ml-onnx", "beam_ml/onnx-download-binaries"]
+external = ["dep:beam_external"]
+expansion = ["dep:beam_expansion"]
 # The worker harness is a consequence of choosing a portable runner, not an
 # independent choice, so runners enable it rather than the user.
 harness = ["dep:beam_harness"]
@@ -65,6 +92,16 @@ beam_harness = { workspace = true, optional = true }
 beam_io_file = { workspace = true, optional = true }
 beam_io_gcp = { workspace = true, optional = true }
 beam_runner_dataflow = { workspace = true, optional = true }
+beam_ml = { workspace = true, optional = true }
+beam_io_managed = { workspace = true, optional = true }
+beam_external = { workspace = true, optional = true }
+beam_expansion = { workspace = true, optional = true }
+beam_io_arrow = { workspace = true, optional = true }
+beam_io_parquet = { workspace = true, optional = true }
+beam_io_avro = { workspace = true, optional = true }
+beam_io_proto = { workspace = true, optional = true }
+beam_io_json = { workspace = true, optional = true }
+beam_io_tfrecord = { workspace = true, optional = true }
 beam_runner_prism = { workspace = true, optional = true }
 beam_testing = { workspace = true, optional = true }
 mimalloc = { workspace = true, optional = true }

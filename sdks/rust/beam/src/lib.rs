@@ -70,6 +70,9 @@ pub mod logging {
 #[cfg(feature = "testing")]
 pub use beam_testing as testing;
 
+#[cfg(feature = "ml")]
+pub use beam_ml as ml;
+
 pub mod io {
     #[cfg(feature = "io-file")]
     pub use beam_io_file as file;
@@ -117,6 +120,9 @@ mod link {
 
     #[cfg(feature = "prism")]
     pub(crate) use beam_runner_prism as _;
+
+    #[cfg(feature = "ml")]
+    pub(crate) use beam_ml as _;
 }
 
 /// All that an ordinary pipeline needs, in both styles.
