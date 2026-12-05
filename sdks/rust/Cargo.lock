@@ -328,6 +328,7 @@ dependencies = [
  "arrow-ipc",
  "arrow-schema",
  "chrono",
+ "criterion",
  "thiserror 2.0.21",
 ]
 
@@ -362,6 +363,7 @@ dependencies = [
  "foldhash 0.2.0",
  "globset",
  "inventory",
+ "moka",
  "prost",
  "serde",
  "snap",
@@ -431,7 +433,6 @@ dependencies = [
  "apache-beam-io-arrow",
  "apache-beam-io-file",
  "apache-beam-testing",
- "arc-swap",
  "bytes",
  "chrono",
  "parquet",
