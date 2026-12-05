@@ -29,6 +29,7 @@
 use crate::pipeline::ResourceHints;
 use crate::values::{PInput, POutput};
 
+mod as_list;
 mod batch_elements;
 pub(crate) mod co_group_by_key;
 pub(crate) mod combine;
@@ -62,12 +63,14 @@ mod with_keys;
 mod with_timestamps;
 mod write_result;
 
+pub use as_list::AsList;
 pub use batch_elements::{BatchElements, ExplodeBatch};
 pub use co_group_by_key::{CoGbkResult, CoGroupByKey, KeyedPCollectionTuple, TupleTag};
 pub use combine::{
-    AnySample, ApproximateQuantiles, ApproximateUnique, CombineFn, CombineGlobally, CombinePerKey,
-    CombiningState, Compare, Compose, ComposePart, MapOutput, Max, Mean, Min, Natural, Numeric, On,
-    Reversed, Sample, Sum, Top,
+    AnySample, ApproximateQuantiles, ApproximateUnique, CombineContext, CombineFn,
+    CombineFnWithContext, CombineGlobally, CombinePerKey, CombiningState, Compare, Compose,
+    ComposePart, MapOutput, Max, Mean, Min, Natural, NoSideInputs, Numeric, On, Reversed, Sample,
+    Sum, Top,
 };
 pub use count::{CountGlobally, CountPerElement};
 pub use create::Create;
