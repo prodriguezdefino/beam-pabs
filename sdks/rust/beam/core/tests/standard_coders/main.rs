@@ -28,8 +28,8 @@ use std::sync::Arc;
 use beam_core::coders::{
     BoolCoder, BytesCoder, Coder, CoderError, Context, DoubleCoder, IntervalWindowCoder,
     IterableCoder, KvCoder, NullableCoder, PageStream, PaneInfo, ParamWindowedValueCoder, RowCoder,
-    StateStreamReader, StringUtf8Coder, Timing, VarIntCoder, WindowedValue, WindowedValueCoder,
-    decode_beam_iterable,
+    ShardedKey, ShardedKeyCoder, StateStreamReader, StringUtf8Coder, Timing, VarIntCoder,
+    WindowedValue, WindowedValueCoder, decode_beam_iterable,
 };
 use beam_core::schema::{
     BeamField, FieldType, FieldValue, Row, Schema, TypeInfo, URN_DECIMAL, URN_MILLIS_INSTANT,
@@ -80,16 +80,10 @@ struct UnsupportedCoderSpec {
 
 /// Standard coders from `standard_coders.yaml` that the Rust SDK does not
 /// support, along with their specification document counts.
-const UNSUPPORTED_CODERS: &[UnsupportedCoderSpec] = &[
-    UnsupportedCoderSpec {
-        urn: "beam:coder:sharded_key:v1",
-        doc_count: 1,
-    },
-    UnsupportedCoderSpec {
-        urn: "beam:coder:custom_window:v1",
-        doc_count: 1,
-    },
-];
+const UNSUPPORTED_CODERS: &[UnsupportedCoderSpec] = &[UnsupportedCoderSpec {
+    urn: "beam:coder:custom_window:v1",
+    doc_count: 1,
+}];
 
 fn key_to_bytes(key: &str) -> Vec<u8> {
     key.chars().map(|c| c as u8).collect()
@@ -115,7 +109,7 @@ impl StateStreamReader for YamlState {
             .0
             .get(token)
             .cloned()
-            .ok_or_else(|| CoderError::StateStream(format!("no state for token {token:?}")))?;
+            .ok_or_else(|| CoderError::Format(format!("no state for token {token:?}")))?;
         Ok(Box::new(std::iter::once(Ok(page))))
     }
 }
@@ -431,6 +425,24 @@ fn run_single_spec(spec: &StandardCoderDoc) {
                     };
                     assert_coder_roundtrip(
                         &NullableCoder::new(BytesCoder),
+                        &expected,
+                        &expected_bytes,
+                        context,
+                        non_deterministic,
+                    );
+                }
+                "beam:coder:sharded_key:v1" => {
+                    assert_eq!(
+                        spec.coder.components.first().map(|c| c.urn.as_str()),
+                        Some("beam:coder:string_utf8:v1"),
+                        "unhandled sharded key component"
+                    );
+                    let expected = ShardedKey::new(
+                        val["key"].as_str().expect("key").to_string(),
+                        key_to_bytes(val["shardId"].as_str().expect("shardId")),
+                    );
+                    assert_coder_roundtrip(
+                        &ShardedKeyCoder::new(StringUtf8Coder),
                         &expected,
                         &expected_bytes,
                         context,

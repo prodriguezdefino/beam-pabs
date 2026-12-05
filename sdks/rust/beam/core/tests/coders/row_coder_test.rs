@@ -518,6 +518,80 @@ fn chunked_iterables_decode_and_skip_in_rows_and_derived_structs() {
 }
 
 #[test]
+fn a_by_name_decode_skips_writer_rows_arrays_and_maps() {
+    let point = Arc::new(
+        Schema::builder()
+            .field("x", FieldType::int32())
+            .nullable_field("label", FieldType::string())
+            .build(),
+    );
+    let writer = Arc::new(
+        Schema::builder()
+            .field("point", FieldType::row(Arc::clone(&point)))
+            .field(
+                "points",
+                FieldType::array(FieldType::row(Arc::clone(&point)).with_nullable(true)),
+            )
+            .field(
+                "scores",
+                FieldType::map(
+                    FieldType::string(),
+                    FieldType::array(FieldType::int64()).with_nullable(true),
+                ),
+            )
+            .nullable_field("absent", FieldType::row(Arc::clone(&point)))
+            .field("tail", FieldType::int64())
+            .build(),
+    );
+    let point_row = |x: i32, label: Option<&str>| {
+        let values = vec![
+            Some(FieldValue::Int32(x)),
+            label.map(|l| FieldValue::String(l.to_string())),
+        ];
+        Some(FieldValue::Row(
+            Row::new(Arc::clone(&point), values).unwrap(),
+        ))
+    };
+    let scores = vec![
+        (
+            FieldValue::String("k".to_string()),
+            Some(FieldValue::Array(vec![
+                Some(FieldValue::Int64(4)),
+                Some(FieldValue::Int64(5)),
+            ])),
+        ),
+        (FieldValue::String("none".to_string()), None),
+    ];
+    let row = Row::new(
+        Arc::clone(&writer),
+        vec![
+            point_row(1, Some("a")),
+            Some(FieldValue::Array(vec![
+                point_row(2, None),
+                None,
+                point_row(3, Some("c")),
+            ])),
+            Some(FieldValue::Map(scores)),
+            None,
+            Some(FieldValue::Int64(99)),
+        ],
+    )
+    .unwrap();
+    let mut wire = Vec::new();
+    RowCoder::encode_row(&row, &mut wire).unwrap();
+
+    let mut cursor = wire.as_slice();
+    RowCoder::skip_row(&writer, &mut cursor).expect("row skips");
+    assert!(cursor.is_empty());
+
+    let mut cache = FieldMapCache::new();
+    let mapped: TailOnly = cache
+        .decode(&wire, Some(&writer), None)
+        .expect("mapped decode skips the nested fields");
+    assert_eq!(mapped, TailOnly { tail: 99 });
+}
+
+#[test]
 fn row_element_at_the_end_of_a_pair_keeps_its_bytes() {
     use beam_core::schema::{Field, RowElement};
 
