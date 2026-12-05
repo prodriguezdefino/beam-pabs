@@ -29,6 +29,7 @@ mod builtins;
 mod compare;
 mod compose;
 mod context;
+mod fanout;
 mod globally;
 mod partial;
 mod per_key;
