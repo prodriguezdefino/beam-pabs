@@ -37,6 +37,7 @@ class RustContainerTasks {
   final RustSdkBuild build
   final String rustBuilderImage
   final String rustImageRoot
+  private final Map<String, String> expansionBinaryTasks = [:]
 
   private RustContainerTasks(RustConfig config) {
     this.config = config
@@ -274,6 +275,60 @@ class RustContainerTasks {
     }
   }
 
+  /** Registers tasks that build and containerize a Rust expansion service binary. */
+  void registerExpansionImageTasks(Map<String, Object> cfg) {
+    Project project = build.project
+    String bin = cfg.bin.toString()
+    String arch = cfg.arch.toString()
+    String image = cfg.image.toString()
+    String imageTask = cfg.imageTask.toString()
+    String key = "${bin}:${arch}"
+    String buildTask = expansionBinaryTasks[key]
+    if (buildTask == null) {
+      buildTask = cfg.buildTask != null
+          ? cfg.buildTask.toString()
+          : "build${imageTask.substring(0, 1).toUpperCase()}${imageTask.substring(1)}"
+      expansionBinaryTasks[key] = buildTask
+      registerWorkerTask(buildTask, cfg.buildDescription.toString(), bin, arch)
+    }
+
+    project.tasks.register(imageTask) { Task task ->
+      task.group = 'Build'
+      task.description = cfg.imageDescription.toString()
+      task.dependsOn(buildTask)
+
+      task.doLast {
+        String defaultBase = defaultBaseImage()
+        String baseImage = (cfg.baseImage ?: project.findProperty('baseImage') ?: defaultBase).toString()
+        if (baseImage == defaultBase) {
+          requireLocalImage(baseImage, arch)
+        }
+
+        File context = build.buildFile("expansion-image/${imageTask}")
+        project.delete(context)
+        project.copy({ CopySpec spec ->
+          spec.from(config.workerBinaryFor(bin, arch))
+          spec.into(context)
+          spec.rename { 'expansion_service' }
+        } as Action<CopySpec>)
+
+        project.exec({ ExecSpec spec ->
+          spec.commandLine('docker', 'build',
+              '--platform', "linux/${arch}",
+              '--build-arg', "BASE_IMAGE=${baseImage}",
+              '-t', image,
+              '-f', new File(build.rustDir, 'container/Dockerfile.expansion').absolutePath,
+              context.absolutePath)
+        } as Action<ExecSpec>)
+        if (Boolean.TRUE == cfg.push || project.rootProject.hasProperty('push-containers')) {
+          project.exec({ ExecSpec spec -> spec.commandLine('docker', 'push', image) } as Action<ExecSpec>)
+        }
+        task.logger.lifecycle("Built ${image}. Start the expansion service with: docker run -p 8097:8097 " +
+            "--entrypoint /opt/apache/beam/worker_binary ${image} --port 8097 --docker-image ${image}")
+      }
+    }
+  }
+
   private void registerAll() {
     Project project = build.project
     project.tasks.register('buildBuilderImage', Exec) { Exec task ->
@@ -360,5 +415,15 @@ class RustContainerTasks {
             '--worker_binary (-PworkerBinary=none with the Gradle launch tasks).')
       }
     }
+
+    registerExpansionImageTasks([
+      buildTask       : 'buildExpansionService',
+      imageTask       : 'expansionServiceImage',
+      bin             : (project.findProperty('expansionBin') ?: 'beam-expansion-service').toString(),
+      arch            : config.workerArch,
+      image           : rustImageName('expansion_service'),
+      buildDescription: 'Build the Linux expansion service binary (-PexampleArch=amd64 [-PexpansionBin=<bin>])',
+      imageDescription: 'Build the expansion service image: the SDK base image with the expansion service as the worker binary ([-PbaseImage=<image>] [-PexampleArch=amd64] [-Ppush-containers])',
+    ])
   }
 }
