@@ -34,7 +34,7 @@ use beam_model::fn_execution::{
 use tracing::debug;
 
 use super::get_stats::{StateGetStats, StateGetTotals};
-use transport::{Reply, StateClient, StateRuntime};
+use transport::{StateClient, StateRuntime};
 
 pub(crate) use transport::PendingReply;
 
@@ -127,6 +127,60 @@ impl StateChannel {
         self.client.pending_requests()
     }
 
+    /// Fetches all bytes for a state cell, building `StateKey` with `make_key` only when no
+    /// first-page reply was prefetched or when continuation pages follow.
+    pub(crate) fn get_with_prefetched<E>(
+        &self,
+        prefetched: Option<PendingReply>,
+        make_key: impl Fn() -> Result<StateKey, E>,
+        map_err: impl Fn(String) -> E,
+    ) -> Result<Vec<u8>, E> {
+        let first = match prefetched {
+            Some(reply) => Ok(reply),
+            None => self.start_get(make_key()?, Vec::new()),
+        };
+        let (mut all, next) = self.read_page(None, true, first).map_err(&map_err)?;
+        let Some(first_next) = next else {
+            return Ok(all);
+        };
+        let state_key = make_key()?;
+        let mut next_sent = Some(self.send_get(&state_key, first_next));
+        while let Some(sent) = next_sent.take() {
+            let (page, following) = self
+                .read_page(Some(&state_key), false, sent)
+                .map_err(&map_err)?;
+            next_sent = following.map(|token| self.send_get(&state_key, token));
+            all.extend_from_slice(&page);
+        }
+        Ok(all)
+    }
+
+    /// Sends a GET for one page of `state_key` at `continuation_token` without waiting.
+    pub(crate) fn start_get(
+        &self,
+        state_key: StateKey,
+        continuation_token: Vec<u8>,
+    ) -> Result<PendingReply, String> {
+        self.client.send(StateRequest {
+            instruction_id: self.instruction_id.clone(),
+            state_key: Some(state_key),
+            request: Some(state_request::Request::Get(StateGetRequest {
+                continuation_token,
+            })),
+            ..Default::default()
+        })
+    }
+
+    /// Waits for a GET reply started by [`Self::start_get`] and returns its page and next token.
+    pub(crate) fn finish_get(
+        &self,
+        state_key: Option<&StateKey>,
+        first_page: bool,
+        sent: Result<PendingReply, String>,
+    ) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
+        self.read_page(state_key, first_page, sent)
+    }
+
     /// Fetches all bytes for the given state key and concatenates the pages.
     pub fn get(&self, state_key: StateKey) -> Result<Vec<u8>, String> {
         self.stream_pages(state_key)
@@ -172,24 +226,6 @@ impl StateChannel {
         })
     }
 
-    /// Appends encoded element bytes to the given state key.
-    pub fn append(&self, state_key: StateKey, data: Vec<u8>) -> Result<(), String> {
-        self.call(
-            state_key,
-            state_request::Request::Append(StateAppendRequest { data }),
-        )
-        .map(|_| ())
-    }
-
-    /// Clears all elements from the given state key.
-    pub fn clear(&self, state_key: StateKey) -> Result<(), String> {
-        self.call(
-            state_key,
-            state_request::Request::Clear(StateClearRequest {}),
-        )
-        .map(|_| ())
-    }
-
     /// Opens an iterator over the pages of `state_key`. When a page has a next page, the
     /// iterator sends the GET for it before it returns the page.
     pub fn stream_pages(&self, state_key: StateKey) -> Result<PageStream, CoderError> {
@@ -209,7 +245,7 @@ impl StateChannel {
     ) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
         let first_page = continuation_token.is_empty();
         let sent = self.send_get(state_key, continuation_token);
-        self.read_page(state_key, first_page, sent)
+        self.read_page(Some(state_key), first_page, sent)
     }
 
     /// Sends a GET of the page of `state_key` at `continuation_token`.
@@ -218,21 +254,14 @@ impl StateChannel {
         state_key: &StateKey,
         continuation_token: Vec<u8>,
     ) -> Result<PendingReply, String> {
-        self.client.send(StateRequest {
-            instruction_id: self.instruction_id.clone(),
-            state_key: Some(state_key.clone()),
-            request: Some(state_request::Request::Get(StateGetRequest {
-                continuation_token,
-            })),
-            ..Default::default()
-        })
+        self.start_get(state_key.clone(), continuation_token)
     }
 
     /// Waits for the reply to a GET and counts the page. The wait time is only the time that
     /// this call blocks, not the time that the request was in flight before the call.
     fn read_page(
         &self,
-        state_key: &StateKey,
+        state_key: Option<&StateKey>,
         first_page: bool,
         sent: Result<PendingReply, String>,
     ) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
@@ -251,15 +280,6 @@ impl StateChannel {
             "State get"
         );
         page
-    }
-
-    fn call(&self, state_key: StateKey, request: state_request::Request) -> Reply {
-        self.client.call(StateRequest {
-            instruction_id: self.instruction_id.clone(),
-            state_key: Some(state_key),
-            request: Some(request),
-            ..Default::default()
-        })
     }
 }
 
@@ -310,7 +330,9 @@ impl Iterator for StatePageIterator {
             NextPage::Sent(sent) => (sent, false),
             NextPage::Done => return None,
         };
-        let page = self.channel.read_page(&self.state_key, first_page, sent);
+        let page = self
+            .channel
+            .read_page(Some(&self.state_key), first_page, sent);
         Some(
             page.map(|(page, next)| {
                 if let Some(token) = next {

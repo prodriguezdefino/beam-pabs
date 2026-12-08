@@ -31,3 +31,4 @@ mod state_get_stats_test;
 mod state_mock;
 mod state_prefetch_test;
 mod state_protocol_test;
+mod user_state_paging_test;

@@ -21,8 +21,9 @@
 
 use std::sync::Arc;
 
-use beam::internals::{StateBag, UserStateBackend, UserStateError};
+use beam::internals::{StateBag, StateBytesIter, UserStateBackend, UserStateError};
 use beam::schema::Schema;
+use bytes::Bytes;
 
 use crate::user_state::bundle::BundleUserState;
 
@@ -41,6 +42,36 @@ impl UserStateBackend for ScopedUserState {
     ) -> Result<StateBag, UserStateError> {
         self.bundle_state
             .get_state(&self.transform_id, state_id, window, key)
+    }
+
+    fn iter_state(
+        &self,
+        state_id: &str,
+        window: &[u8],
+        key: &[u8],
+    ) -> Result<StateBytesIter, UserStateError> {
+        self.bundle_state
+            .iter_state(&self.transform_id, state_id, window, key)
+    }
+
+    fn prefetch_state(
+        &self,
+        state_id: &str,
+        window: &[u8],
+        key: &[u8],
+    ) -> Result<(), UserStateError> {
+        self.bundle_state
+            .prefetch_state(&self.transform_id, state_id, window, key)
+    }
+
+    fn get_first_state(
+        &self,
+        state_id: &str,
+        window: &[u8],
+        key: &[u8],
+    ) -> Result<Option<Bytes>, UserStateError> {
+        self.bundle_state
+            .get_first_state(&self.transform_id, state_id, window, key)
     }
 
     fn append_state(
@@ -81,6 +112,28 @@ impl UserStateBackend for ScopedUserState {
             .get_map_state(&self.transform_id, state_id, window, key, map_key)
     }
 
+    fn iter_map_state(
+        &self,
+        state_id: &str,
+        window: &[u8],
+        key: &[u8],
+        map_key: &[u8],
+    ) -> Result<StateBytesIter, UserStateError> {
+        self.bundle_state
+            .iter_map_state(&self.transform_id, state_id, window, key, map_key)
+    }
+
+    fn prefetch_map_state(
+        &self,
+        state_id: &str,
+        window: &[u8],
+        key: &[u8],
+        map_key: &[u8],
+    ) -> Result<(), UserStateError> {
+        self.bundle_state
+            .prefetch_map_state(&self.transform_id, state_id, window, key, map_key)
+    }
+
     fn get_map_keys(
         &self,
         state_id: &str,
@@ -89,6 +142,26 @@ impl UserStateBackend for ScopedUserState {
     ) -> Result<Vec<Vec<u8>>, UserStateError> {
         self.bundle_state
             .get_map_keys(&self.transform_id, state_id, window, key)
+    }
+
+    fn iter_map_keys(
+        &self,
+        state_id: &str,
+        window: &[u8],
+        key: &[u8],
+    ) -> Result<StateBytesIter, UserStateError> {
+        self.bundle_state
+            .iter_map_keys(&self.transform_id, state_id, window, key)
+    }
+
+    fn prefetch_map_keys(
+        &self,
+        state_id: &str,
+        window: &[u8],
+        key: &[u8],
+    ) -> Result<(), UserStateError> {
+        self.bundle_state
+            .prefetch_map_keys(&self.transform_id, state_id, window, key)
     }
 
     fn put_map_state(
