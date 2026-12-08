@@ -27,6 +27,7 @@ pub(crate) mod cache;
 pub(crate) mod channel;
 pub(crate) mod framing;
 pub(crate) mod get_stats;
+pub(crate) mod side_input;
 pub(crate) mod tables;
 
 pub use cache::{
@@ -36,3 +37,4 @@ pub use channel::{StateChannel, StateClients};
 pub use get_stats::{
     HARNESS_METRICS_NAMESPACE, STATE_GET_BYTES, STATE_GET_PAGES, STATE_GET_WAIT_US, StateGetTotals,
 };
+pub use side_input::{FnApiSideInputReader, SideInputSpecs};

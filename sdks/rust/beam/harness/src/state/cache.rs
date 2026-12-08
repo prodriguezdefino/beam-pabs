@@ -1,4 +1,4 @@
-#![allow(dead_code, reason = "used by side inputs and user state in the next commits")]
+#![allow(dead_code, reason = "used by user state in the next commit")]
 /*
  * Licensed to the Apache Software Foundation (ASF) under one
  * or more contributor license agreements.  See the NOTICE file
@@ -36,6 +36,7 @@ use moka::notification::RemovalCause;
 use moka::policy::EvictionPolicy;
 use moka::sync::Cache;
 
+use super::side_input::CellKind;
 use super::tables::{FastHashMap, FastHashSet, StateCellKey, StateCellKeyParts};
 
 /// The default maximum size of the [`StateCache`], in bytes, when the container memory limit
@@ -111,6 +112,10 @@ pub(crate) enum CachedPart {
     Bag,
     /// The keys and the known entries of a map or set cell.
     Map,
+    /// One page of a side input read of one kind. The bytes are the continuation token of
+    /// the page. An iterable cell and a multimap cell with an empty key have the same cell
+    /// key, so the kind keeps their pages apart.
+    SideInputPage(CellKind, Bytes),
 }
 
 /// The key of a [`StateCache`] entry: the runner token, the cell and the part of the cell.
@@ -187,6 +192,7 @@ impl Weight for CacheKey {
         let (transform_id, state_id, window, key) = self.cell.parts();
         let part = match &self.part {
             CachedPart::Bag | CachedPart::Map => 0,
+            CachedPart::SideInputPage(_, token) => token.len(),
         };
         self.token.len() + transform_id.len() + state_id.len() + window.len() + key.len() + part
     }

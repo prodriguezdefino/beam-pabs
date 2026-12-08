@@ -35,6 +35,18 @@ pub(crate) async fn within<F: IntoFuture>(what: &str, fut: F) -> F::Output {
         .unwrap_or_else(|_| panic!("timed out after {WAIT:?} waiting for {what}"))
 }
 
+/// The side input reader of one bundle of `descriptor` on `channel`, or `None` when the
+/// descriptor reads no side inputs.
+pub(crate) fn side_input_reader(
+    descriptor: &beam_model::fn_execution::ProcessBundleDescriptor,
+    channel: Option<beam_harness::state::StateChannel>,
+) -> Option<beam_harness::state::FnApiSideInputReader> {
+    let coders = std::sync::Arc::new(descriptor.coders.clone());
+    beam_harness::state::SideInputSpecs::from_descriptor(descriptor, &coders).map(|specs| {
+        beam_harness::state::FnApiSideInputReader::new(std::sync::Arc::new(specs), channel)
+    })
+}
+
 /// A one-shot latch that threads block on until another thread opens it. Waits are bounded
 /// by [`WAIT`], so a latch that never opens fails instead of hanging.
 #[derive(Default)]
