@@ -34,3 +34,5 @@ pub use logging::{
     BeamFnLoggingHandle, BeamFnLoggingLayer, LoggingClient, create_layer, init_logging,
     set_global_client,
 };
+
+pub use state::FnApiSideInputReader;

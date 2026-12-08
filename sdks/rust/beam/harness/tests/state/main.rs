@@ -20,6 +20,9 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod protocol_specs;
+mod side_input_memo_test;
+mod side_input_protocol_test;
 mod state_channel_test;
 mod state_get_stats_test;
 mod state_mock;
