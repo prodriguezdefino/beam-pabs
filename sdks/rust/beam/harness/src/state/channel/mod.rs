@@ -127,6 +127,45 @@ impl StateChannel {
         self.client.pending_requests()
     }
 
+    /// Fetches all bytes for `state_key`, starting from an optional prefetched first page.
+    pub(crate) fn get_with_prefetched(
+        &self,
+        state_key: &StateKey,
+        prefetched: Option<PendingReply>,
+    ) -> Result<Vec<u8>, String> {
+        let first = match prefetched {
+            Some(reply) => Ok(reply),
+            None => self.send_get(state_key, Vec::new()),
+        };
+        let (mut all, next) = self.read_page(state_key, true, first)?;
+        let mut next_sent = next.map(|token| self.send_get(state_key, token));
+        while let Some(sent) = next_sent.take() {
+            let (page, following) = self.read_page(state_key, false, sent)?;
+            next_sent = following.map(|token| self.send_get(state_key, token));
+            all.extend_from_slice(&page);
+        }
+        Ok(all)
+    }
+
+    /// Sends a GET for one page of `state_key` at `continuation_token` without waiting.
+    pub(crate) fn start_get(
+        &self,
+        state_key: &StateKey,
+        continuation_token: Vec<u8>,
+    ) -> Result<PendingReply, String> {
+        self.send_get(state_key, continuation_token)
+    }
+
+    /// Waits for a GET reply started by [`Self::start_get`] and returns its page and next token.
+    pub(crate) fn finish_get(
+        &self,
+        state_key: &StateKey,
+        first_page: bool,
+        sent: Result<PendingReply, String>,
+    ) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
+        self.read_page(state_key, first_page, sent)
+    }
+
     /// Fetches all bytes for the given state key and concatenates the pages.
     pub fn get(&self, state_key: StateKey) -> Result<Vec<u8>, String> {
         self.stream_pages(state_key)

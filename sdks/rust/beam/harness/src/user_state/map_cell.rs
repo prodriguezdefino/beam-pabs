@@ -23,6 +23,7 @@ use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use crate::state::cache::MapSnapshot;
+use crate::state::channel::PendingReply;
 use crate::state::tables::{FastHashMap, FastHashSet};
 
 /// What a bundle wrote to one key of a map or multimap cell.
@@ -103,6 +104,39 @@ impl MapCell {
         self.current(map_key, |cell| cell.known_before(map_key))
     }
 
+    /// Returns `true` when `map_key` needs a runner read and has no prefetch in flight.
+    pub(super) fn needs_entry_prefetch(&self, map_key: &[u8]) -> bool {
+        self.get_if_present(map_key).is_none()
+            && !self
+                .pending_entries
+                .as_deref()
+                .is_some_and(|pending| pending.contains_key(map_key))
+    }
+
+    /// Stores a prefetched first-page reply for `map_key` if the key still needs one.
+    pub(super) fn set_pending_entry(&mut self, map_key: Vec<u8>, reply: PendingReply) {
+        if self.needs_entry_prefetch(&map_key) {
+            self.pending_entries
+                .get_or_insert_with(Box::default)
+                .insert(map_key, reply);
+        }
+    }
+
+    /// Takes any in-flight first-page reply for `map_key`.
+    pub(super) fn take_pending_entry(&mut self, map_key: &[u8]) -> Option<PendingReply> {
+        self.pending_entries
+            .as_deref_mut()
+            .and_then(|pending| pending.remove(map_key))
+    }
+
+    /// Copies the bundle-appended values for `map_key` when it has pending appends.
+    pub(super) fn pending_append_values(&self, map_key: &[u8]) -> Vec<Vec<u8>> {
+        match self.entries.get(map_key) {
+            Some(KeyWrites::Append(values)) => values.clone(),
+            Some(KeyWrites::Replace(_)) | None => Vec::new(),
+        }
+    }
+
     /// Stores fetched values for `map_key` and returns the current entry.
     pub(super) fn install_fetched_entry(
         &mut self,
@@ -141,8 +175,34 @@ impl MapCell {
         None
     }
 
+    /// Returns `true` when the key set needs a runner read and has no prefetch in flight.
+    pub(super) fn needs_keys_prefetch(&self) -> bool {
+        self.keys_if_present().is_none() && self.pending_keys.is_none()
+    }
+
+    /// Stores a prefetched first-page keys reply if the cell still needs one.
+    pub(super) fn set_pending_keys(&mut self, reply: PendingReply) {
+        if self.needs_keys_prefetch() {
+            self.pending_keys = Some(Box::new(reply));
+        }
+    }
+
+    /// Takes any in-flight first-page keys reply.
+    pub(super) fn take_pending_keys(&mut self) -> Option<PendingReply> {
+        self.pending_keys.take().map(|reply| *reply)
+    }
+
+    /// Copies the bundle's cleared keys and written keys for lazy key streaming.
+    pub(super) fn cleared_and_written_keys(&self) -> (FastHashSet<Vec<u8>>, FastHashSet<Vec<u8>>) {
+        (
+            self.cleared_keys.clone(),
+            self.entries.keys().cloned().collect(),
+        )
+    }
+
     /// Stores fetched keys from runner and returns all current keys.
     pub(super) fn install_fetched_keys(&mut self, fetched_keys: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+        self.pending_keys = None;
         let keys = self.persisted_keys.get_or_insert_with(|| {
             fetched_keys
                 .into_iter()
@@ -228,6 +288,7 @@ impl MapCell {
         self.entries.clear();
         self.fetched.clear();
         self.pending_entries = None;
+        self.pending_keys = None;
         self.persisted_keys = Some(FastHashSet::default());
     }
 
@@ -247,6 +308,8 @@ impl MapCell {
             entries,
             fetched,
             persisted_keys,
+            pending_entries: _,
+            pending_keys: _,
         } = self;
         let seed = seed.filter(|_| !cleared);
         let keys = persisted_keys.or_else(|| {

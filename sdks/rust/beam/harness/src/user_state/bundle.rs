@@ -51,16 +51,17 @@
 
 use std::sync::{Arc, Mutex};
 
-use beam::internals::{UserStateBackend, UserStateError};
+use beam::internals::{StateBag, UserStateBackend, UserStateError};
 use beam::schema::Schema;
 
 use crate::state::StateChannel;
 use crate::state::cache::{CacheKeyParts, CacheKeyRef, CachedPart, CachedValue};
-use crate::state::tables::{FastHashMap, StateCellKey, StateCellKeyParts, StateCellRef};
+use crate::state::tables::{FastHashMap, StateCellKey, StateCellKeyParts, StateCellRef, with_cell};
 use crate::user_state::bag_cell::StateCell;
 use crate::user_state::cache::UserStateCache;
 use crate::user_state::map_cell::MapCell;
 use crate::user_state::ordered_list::OrderedListCell;
+use crate::user_state::paging::DEFAULT_BUNDLE_RETAIN_BYTES;
 use crate::user_state::scoped::ScopedUserState;
 use crate::user_state::specs::{MapStateCoders, StateCoder, UserStateSpecs};
 
@@ -277,5 +278,62 @@ impl BundleUserState {
         }
         let coders = specs.map(transform_id, state_id)?;
         coders.key.schema.as_ref()
+    }
+
+    pub(super) fn retain_limit(&self) -> usize {
+        self.inner
+            .cache
+            .as_ref()
+            .map_or(DEFAULT_BUNDLE_RETAIN_BYTES, |c| c.cache.max_bytes())
+    }
+
+    pub(super) fn install_bag_initial(
+        &self,
+        cell_key: &StateCellKey,
+        fetched: StateBag,
+    ) -> Result<(), UserStateError> {
+        let mut guard = self.inner.lock_cells()?;
+        with_cell(
+            &mut guard,
+            cell_key.parts(),
+            StateCell::default,
+            |cell: &mut StateCell| cell.set_initial(fetched),
+        );
+        Ok(())
+    }
+
+    pub(super) fn install_map_entry(
+        &self,
+        cell_key: &StateCellKey,
+        map_key: &[u8],
+        fetched: Vec<Vec<u8>>,
+    ) -> Result<(), UserStateError> {
+        let mut guard = self.inner.lock_map_cells()?;
+        with_cell(
+            &mut guard,
+            cell_key.parts(),
+            MapCell::default,
+            |cell: &mut MapCell| {
+                let _ = cell.install_fetched_entry(map_key, fetched);
+            },
+        );
+        Ok(())
+    }
+
+    pub(super) fn install_map_keys(
+        &self,
+        cell_key: &StateCellKey,
+        fetched: Vec<Vec<u8>>,
+    ) -> Result<(), UserStateError> {
+        let mut guard = self.inner.lock_map_cells()?;
+        with_cell(
+            &mut guard,
+            cell_key.parts(),
+            MapCell::default,
+            |cell: &mut MapCell| {
+                let _ = cell.install_fetched_keys(fetched);
+            },
+        );
+        Ok(())
     }
 }
