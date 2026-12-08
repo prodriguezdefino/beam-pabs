@@ -25,6 +25,7 @@ use std::ops::Range;
 use beam::internals::StateBag;
 use bytes::Bytes;
 
+use crate::state::channel::PendingReply;
 use crate::state::framing::RunnerFraming;
 
 /// The maximum size of one append request. A larger element goes alone.
@@ -85,15 +86,70 @@ impl StateCell {
             .map(|initial| self.combine_with_appends(initial))
     }
 
+    /// Returns the first element if the initial runner value is already known.
+    pub(super) fn read_first_if_present(&self) -> Option<Option<Bytes>> {
+        let initial = self.initial.as_ref()?;
+        if let Some(first) = initial.first_bytes() {
+            return Some(Some(first));
+        }
+        let first = self
+            .append_spans
+            .first()
+            .map(|span| Bytes::copy_from_slice(&self.append_data[span.clone()]));
+        Some(first)
+    }
+
+    /// Returns `true` when the runner value is already loaded or a prefetch is in flight.
+    pub(super) fn has_initial_or_pending(&self) -> bool {
+        self.initial.is_some() || self.pending.is_some()
+    }
+
+    /// Stores a prefetched first-page reply if the cell still needs one.
+    pub(super) fn set_pending(&mut self, reply: PendingReply) {
+        if self.initial.is_none() && self.pending.is_none() {
+            self.pending = Some(Box::new(reply));
+        }
+    }
+
+    /// Takes any in-flight first-page reply started by `read_later`.
+    pub(super) fn take_pending(&mut self) -> Option<PendingReply> {
+        self.pending.take().map(|reply| *reply)
+    }
+
+    /// Snapshots the elements appended during this bundle so far.
+    pub(super) fn snapshot_appends(&self) -> StateBag {
+        if self.append_spans.is_empty() {
+            return StateBag::default();
+        }
+        packed_appends(
+            Bytes::copy_from_slice(&self.append_data),
+            self.append_spans.clone().into_boxed_slice(),
+        )
+    }
+
+    /// Returns the first element appended in this bundle, or `None` when none were appended.
+    pub(super) fn first_append(&self) -> Option<Bytes> {
+        self.append_spans
+            .first()
+            .map(|span| Bytes::copy_from_slice(&self.append_data[span.clone()]))
+    }
+
     /// Records the full runner content if not already set.
     pub(super) fn set_initial(&mut self, fetched: StateBag) {
         let _ = self.initial.get_or_insert(fetched);
+        self.pending = None;
     }
 
     /// Sets the initial runner value if not already set, and returns the full content.
     pub(super) fn set_initial_and_read(&mut self, fetched: StateBag) -> StateBag {
         self.set_initial(fetched);
         self.read_if_present().unwrap_or_default()
+    }
+
+    /// Sets the initial runner value if not already set, and returns the first element.
+    pub(super) fn set_initial_and_read_first(&mut self, fetched: StateBag) -> Option<Bytes> {
+        self.set_initial(fetched);
+        self.read_first_if_present().flatten()
     }
 
     pub(super) fn append(&mut self, element: Vec<u8>) {
@@ -110,6 +166,7 @@ impl StateCell {
     pub(super) fn set(&mut self, element: Vec<u8>) {
         self.cleared = true;
         self.initial = Some(StateBag::default());
+        self.pending = None;
         self.append_spans.clear();
         let len = element.len();
         if self.append_data.capacity() == 0 {
@@ -124,6 +181,7 @@ impl StateCell {
     pub(super) fn clear(&mut self) {
         self.cleared = true;
         self.initial = Some(StateBag::default());
+        self.pending = None;
         self.append_data.clear();
         self.append_spans.clear();
     }
@@ -131,6 +189,7 @@ impl StateCell {
     pub(super) fn into_commit(self) -> BagCommit {
         let Self {
             initial,
+            pending: _,
             cleared,
             append_data,
             append_spans,

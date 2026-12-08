@@ -27,6 +27,7 @@ mod commit;
 mod map;
 mod map_cell;
 mod ordered_list;
+mod paging;
 mod scoped;
 mod specs;
 

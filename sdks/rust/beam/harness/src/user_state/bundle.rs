@@ -49,18 +49,21 @@
 //! check these mutations across bundles.
 //!
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use beam::internals::{UserStateBackend, UserStateError};
+use beam::internals::{StateBag, UserStateBackend, UserStateError};
 use beam::schema::Schema;
+use beam_model::fn_execution::StateKey;
 
 use crate::state::StateChannel;
 use crate::state::cache::{CacheKeyParts, CacheKeyRef, CachedPart, CachedValue};
-use crate::state::tables::{FastHashMap, StateCellKey, StateCellKeyParts, StateCellRef};
+use crate::state::channel::PendingReply;
+use crate::state::tables::{FastHashMap, StateCellKey, StateCellKeyParts, StateCellRef, with_cell};
 use crate::user_state::bag_cell::StateCell;
 use crate::user_state::cache::UserStateCache;
 use crate::user_state::map_cell::MapCell;
 use crate::user_state::ordered_list::OrderedListCell;
+use crate::user_state::paging::DEFAULT_BUNDLE_RETAIN_BYTES;
 use crate::user_state::scoped::ScopedUserState;
 use crate::user_state::specs::{MapStateCoders, StateCoder, UserStateSpecs};
 
@@ -76,21 +79,47 @@ pub(super) struct BundleUserStateInner {
     ordered_list_cells: Mutex<CellTable<OrderedListCell>>,
 }
 
+fn lock_table<'a, V>(
+    table: &'a Mutex<CellTable<V>>,
+    label: &str,
+) -> Result<MutexGuard<'a, CellTable<V>>, UserStateError> {
+    table
+        .lock()
+        .map_err(|e| UserStateError::Other(format!("Failed to lock bundle {label}: {e}")))
+}
+
+fn with_seeded_cell<V, R>(
+    table: &Mutex<CellTable<V>>,
+    label: &str,
+    key: StateCellRef<'_>,
+    seed: impl FnOnce() -> V,
+    f: impl FnOnce(&mut V) -> R,
+) -> Result<R, UserStateError> {
+    let mut guard = lock_table(table, label)?;
+    if let Some(cell) = guard.get_mut(&key as &dyn StateCellKeyParts) {
+        return Ok(f(cell));
+    }
+    drop(guard);
+    let value = seed();
+    let (transform_id, state_id, window, user_key) = key;
+    let mut guard = lock_table(table, label)?;
+    let cell = guard
+        .entry(StateCellKey::new(transform_id, state_id, window, user_key))
+        .or_insert(value);
+    Ok(f(cell))
+}
+
 impl BundleUserStateInner {
     pub(super) fn lock_cells(
         &self,
-    ) -> Result<std::sync::MutexGuard<'_, CellTable<StateCell>>, UserStateError> {
-        self.cells
-            .lock()
-            .map_err(|e| UserStateError::Other(format!("Failed to lock bundle state cells: {e}")))
+    ) -> Result<MutexGuard<'_, CellTable<StateCell>>, UserStateError> {
+        lock_table(&self.cells, "state cells")
     }
 
     pub(super) fn lock_map_cells(
         &self,
-    ) -> Result<std::sync::MutexGuard<'_, CellTable<MapCell>>, UserStateError> {
-        self.map_cells.lock().map_err(|e| {
-            UserStateError::Other(format!("Failed to lock bundle map state cells: {e}"))
-        })
+    ) -> Result<MutexGuard<'_, CellTable<MapCell>>, UserStateError> {
+        lock_table(&self.map_cells, "map state cells")
     }
 
     /// A new bag cell, with the cached content when there is one.
@@ -130,18 +159,13 @@ impl BundleUserStateInner {
         key: StateCellRef<'_>,
         f: impl FnOnce(&mut StateCell) -> R,
     ) -> Result<R, UserStateError> {
-        let mut guard = self.lock_cells()?;
-        if let Some(cell) = guard.get_mut(&key as &dyn StateCellKeyParts) {
-            return Ok(f(cell));
-        }
-        drop(guard);
-        let seed = self.new_bag_cell(key);
-        let (transform_id, state_id, window, user_key) = key;
-        let mut guard = self.lock_cells()?;
-        let cell = guard
-            .entry(StateCellKey::new(transform_id, state_id, window, user_key))
-            .or_insert(seed);
-        Ok(f(cell))
+        with_seeded_cell(
+            &self.cells,
+            "state cells",
+            key,
+            || self.new_bag_cell(key),
+            f,
+        )
     }
 
     /// Runs `f` on the map cell for `key`. Looks up the shared state cache outside the cell
@@ -151,18 +175,13 @@ impl BundleUserStateInner {
         key: StateCellRef<'_>,
         f: impl FnOnce(&mut MapCell) -> R,
     ) -> Result<R, UserStateError> {
-        let mut guard = self.lock_map_cells()?;
-        if let Some(cell) = guard.get_mut(&key as &dyn StateCellKeyParts) {
-            return Ok(f(cell));
-        }
-        drop(guard);
-        let seed = self.new_map_cell(key);
-        let (transform_id, state_id, window, user_key) = key;
-        let mut guard = self.lock_map_cells()?;
-        let cell = guard
-            .entry(StateCellKey::new(transform_id, state_id, window, user_key))
-            .or_insert(seed);
-        Ok(f(cell))
+        with_seeded_cell(
+            &self.map_cells,
+            "map state cells",
+            key,
+            || self.new_map_cell(key),
+            f,
+        )
     }
 
     /// The coder of the bag, value or combining cell `state_id`.
@@ -208,12 +227,8 @@ impl BundleUserStateInner {
 
     pub(super) fn lock_ordered_list_cells(
         &self,
-    ) -> Result<std::sync::MutexGuard<'_, CellTable<OrderedListCell>>, UserStateError> {
-        self.ordered_list_cells.lock().map_err(|e| {
-            UserStateError::Other(format!(
-                "Failed to lock bundle ordered list state cells: {e}"
-            ))
-        })
+    ) -> Result<MutexGuard<'_, CellTable<OrderedListCell>>, UserStateError> {
+        lock_table(&self.ordered_list_cells, "ordered list state cells")
     }
 }
 
@@ -277,5 +292,78 @@ impl BundleUserState {
         }
         let coders = specs.map(transform_id, state_id)?;
         coders.key.schema.as_ref()
+    }
+
+    /// Fetches the first page and optional continuation token, using `prefetched` if present.
+    pub(super) fn fetch_first_page(
+        &self,
+        prefetched: Option<PendingReply>,
+        make_key: impl FnOnce() -> Result<StateKey, UserStateError>,
+    ) -> Result<(Vec<u8>, Option<Vec<u8>>), UserStateError> {
+        let sent = match prefetched {
+            Some(reply) => Ok(reply),
+            None => self.inner.channel.start_get(make_key()?, Vec::new()),
+        };
+        self.inner
+            .channel
+            .finish_get(None, true, sent)
+            .map_err(UserStateError::Runner)
+    }
+
+    pub(super) fn retain_limit(&self) -> usize {
+        self.inner
+            .cache
+            .as_ref()
+            .map_or(DEFAULT_BUNDLE_RETAIN_BYTES, |c| c.cache.max_bytes())
+    }
+
+    pub(super) fn install_bag_initial(
+        &self,
+        cell_key: &StateCellKey,
+        fetched: StateBag,
+    ) -> Result<(), UserStateError> {
+        let mut guard = self.inner.lock_cells()?;
+        with_cell(
+            &mut guard,
+            cell_key.parts(),
+            StateCell::default,
+            |cell: &mut StateCell| cell.set_initial(fetched),
+        );
+        Ok(())
+    }
+
+    pub(super) fn install_map_entry(
+        &self,
+        cell_key: &StateCellKey,
+        map_key: &[u8],
+        fetched: Vec<Vec<u8>>,
+    ) -> Result<(), UserStateError> {
+        let mut guard = self.inner.lock_map_cells()?;
+        with_cell(
+            &mut guard,
+            cell_key.parts(),
+            MapCell::default,
+            |cell: &mut MapCell| {
+                let _ = cell.install_fetched_entry(map_key, fetched);
+            },
+        );
+        Ok(())
+    }
+
+    pub(super) fn install_map_keys(
+        &self,
+        cell_key: &StateCellKey,
+        fetched: Vec<Vec<u8>>,
+    ) -> Result<(), UserStateError> {
+        let mut guard = self.inner.lock_map_cells()?;
+        with_cell(
+            &mut guard,
+            cell_key.parts(),
+            MapCell::default,
+            |cell: &mut MapCell| {
+                let _ = cell.install_fetched_keys(fetched);
+            },
+        );
+        Ok(())
     }
 }
