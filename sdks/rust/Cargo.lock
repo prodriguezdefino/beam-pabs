@@ -163,12 +163,17 @@ name = "apache-beam-runner-portable"
 version = "2.79.0-SNAPSHOT"
 dependencies = [
  "apache-beam-core",
+ "apache-beam-harness",
  "apache-beam-model",
  "clap",
  "inventory",
  "prost",
  "prost-types",
  "serde",
+ "thiserror",
+ "tokio",
+ "tokio-stream",
+ "tonic",
  "tracing",
 ]
 
