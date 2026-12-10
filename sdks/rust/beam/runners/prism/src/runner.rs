@@ -1,0 +1,131 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+//! Prism runner delegating JobService submission to `apache-beam-runner-portable`.
+
+use std::any::Any;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use beam::options::{DebugOptions, OptionsError, PipelineOptionGroup, PipelineOptions};
+use beam::pipeline::Pipeline;
+use beam::runners::{PipelineResult, PipelineRunner, RunnerError, RunnerRegistration};
+use beam_runner_portable::{JobFollowMode, PortableRunnerError, PreparedLaunch, SubmissionConfig};
+use thiserror::Error;
+
+use crate::server::{PrismServer, PrismServerError};
+
+/// Errors returned when starting Prism or running a pipeline on it.
+#[derive(Error, Debug)]
+pub enum PrismRunnerError {
+    /// Failed to connect to or spawn the local Prism server process.
+    #[error("Failed to connect or spawn Prism runner: {0}")]
+    Server(#[from] PrismServerError),
+    /// Portable job submission, staging, or monitoring failed.
+    #[error(transparent)]
+    Portable(#[from] PortableRunnerError),
+}
+
+/// Apache Beam Prism portable runner.
+#[derive(Debug, Clone)]
+pub struct PrismRunner {
+    options: PipelineOptions,
+}
+
+impl PrismRunner {
+    /// Creates a Prism runner with default options.
+    pub fn new() -> Self {
+        Self::with_options(PipelineOptions::with_runner("prism"))
+    }
+
+    /// Creates a Prism runner from `options`.
+    pub fn with_options(options: PipelineOptions) -> Self {
+        Self { options }
+    }
+
+    /// Returns the pipeline options configured for this runner.
+    pub fn options(&self) -> &PipelineOptions {
+        &self.options
+    }
+
+    async fn run_typed(&self, pipeline: &Pipeline) -> Result<PipelineResult, PrismRunnerError> {
+        // Resolve options first so a misconfigured launch fails before Prism spawns.
+        let launch = PreparedLaunch::prepare(pipeline, &self.options, "rust_beam_job")?;
+        let wait = launch.should_wait();
+        let (endpoint, keep_alive): (String, Option<Arc<dyn Any + Send + Sync>>) =
+            match launch.configured_endpoint() {
+                Some(ep) => (ep.to_string(), None),
+                None if !wait => {
+                    return Err(PortableRunnerError::Options(OptionsError::Validation {
+                        group: DebugOptions::group_name(),
+                        message: "--async_job requires --endpoint (an auto-started Prism server \
+                                  stops when the command exits)"
+                            .to_string(),
+                    })
+                    .into());
+                }
+                None => {
+                    let server = PrismServer::start_or_connect(None).await?;
+                    let ep = server.endpoint().to_string();
+                    (ep, Some(server))
+                }
+            };
+
+        Ok(launch
+            .run(
+                pipeline,
+                SubmissionConfig {
+                    runner_name: "prism",
+                    endpoint,
+                    follow_mode: JobFollowMode::Attached,
+                    keep_alive,
+                },
+            )
+            .await?)
+    }
+}
+
+impl Default for PrismRunner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl From<&PipelineOptions> for PrismRunner {
+    fn from(options: &PipelineOptions) -> Self {
+        Self::with_options(options.clone())
+    }
+}
+
+fn create_prism_runner(options: &PipelineOptions) -> Box<dyn PipelineRunner> {
+    Box::new(PrismRunner::from(options))
+}
+
+// Selectable as `--runner=prism` or `--runner=prismrunner` whenever this crate is linked.
+inventory::submit! { RunnerRegistration { name: "prism", factory: create_prism_runner } }
+inventory::submit! { RunnerRegistration { name: "prismrunner", factory: create_prism_runner } }
+
+#[async_trait]
+impl PipelineRunner for PrismRunner {
+    async fn run(&self, pipeline: &Pipeline) -> Result<PipelineResult, RunnerError> {
+        self.run_typed(pipeline)
+            .await
+            .map_err(RunnerError::execution)
+    }
+}

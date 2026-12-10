@@ -475,6 +475,7 @@ class RustTestTasks {
         List<String> docCmd = ['cargo', 'test', '--doc'] + build.workspaceScope + benchmarkExcludes +
             build.noFailFast + (testArgs.isEmpty() ? new ArrayList<String>() : ['--'] + testArgs)
         Map<String, String> procEnv = baseTestEnv(build, defaultThreads)
+        procEnv.putAll(build.doctestExtraEnv)
         build.workerExecutor.noIsolation().submit(DoctestWorkAction.class, { DoctestWorkParams p ->
           p.rustDir.set(build.rustDir)
           p.stampFile.set(stampFile)
@@ -575,6 +576,10 @@ class RustTestTasks {
         stampFile.delete()
         CrateTestWorkAction.resultFileOf(stampFile).delete()
         Map<String, String> procEnv = baseTestEnv(build, defaultThreads)
+        Map<String, String> extra = build.crateExtraEnv[pkg]
+        if (extra != null) {
+          procEnv.putAll(extra)
+        }
         boolean keepGoing = build.project.gradle.startParameter.continueOnFailure
         build.workerExecutor.noIsolation().submit(CrateTestWorkAction.class, { CrateTestWorkParams p ->
           p.pkg.set(pkg)
