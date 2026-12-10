@@ -19,11 +19,13 @@
 
 //! Generic Apache Beam portable runner and shared JobService client.
 //!
-//! Defines [`PortableOptions`], [`EnvironmentType`], and environment binding helpers for
-//! portable Beam runners.
+//! Defines [`PortableOptions`], [`EnvironmentType`], reverse `ArtifactStagingService` v2
+//! staging, and in-process `LOOPBACK` worker pools for portable Beam runners.
 
 pub(crate) mod environment;
 pub(crate) mod options;
+pub(crate) mod staging;
+pub(crate) mod worker_pool;
 
 #[doc(hidden)]
 pub use environment::{
@@ -33,3 +35,9 @@ pub use environment::{
 pub use options::{EnvironmentType, PortableOptions};
 #[doc(hidden)]
 pub use options::{docker_environment_for_portable, portable_pipeline_options};
+pub use staging::StagingError;
+#[doc(hidden)]
+pub use staging::{declares_dependencies, localize_deferred_dependencies, stage_artifacts};
+#[doc(hidden)]
+pub use worker_pool::WorkerPool;
+pub use worker_pool::WorkerPoolError;
