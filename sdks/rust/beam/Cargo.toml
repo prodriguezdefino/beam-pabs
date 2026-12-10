@@ -34,11 +34,13 @@ derive = ["beam_core/derive"]
 # The worker harness is a consequence of choosing a portable runner, not an
 # independent choice, so runners enable it rather than the user.
 harness = ["dep:beam_harness"]
+portable = ["dep:beam_runner_portable", "harness"]
 
 [dependencies]
 beam_core = { workspace = true }
 beam_model = { workspace = true }
 beam_harness = { workspace = true, optional = true }
+beam_runner_portable = { workspace = true, optional = true }
 
 [lints]
 workspace = true
