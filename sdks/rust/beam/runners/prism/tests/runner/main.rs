@@ -17,4 +17,5 @@
  * under the License.
  */
 
+mod job_handle_test;
 mod server_test;

@@ -29,9 +29,11 @@ use std::sync::MutexGuard;
 use beam_model::pipeline as proto;
 use prost::Message;
 
+use crate::options::{OptionsError, PipelineOptions};
 use crate::pipeline::constants::URN_RUST_DOFN;
 use crate::pipeline::resources::ResourceHints;
 use crate::pipeline::{Pipeline, URN_PAR_DO};
+use crate::runners::RunnerError;
 use crate::values::{IsBounded, PCollection, POutput};
 
 pub use crate::coders::display::ElementFormatter;
@@ -376,6 +378,14 @@ pub trait PipelineInternals: sealed::Sealed {
 
     /// Adds an impulse primitive in the current scope. Returns its ID and output.
     fn add_impulse(&self) -> (String, PCollection<Vec<u8>>);
+
+    /// Records the transforms that resolve through the handler map in `options`, for the
+    /// graph check of the workers. Runners call it before they take the options snapshot.
+    fn record_rebuild_graph(&self, options: &PipelineOptions) -> Result<(), OptionsError>;
+
+    /// Compares this rebuilt graph with the record of the launcher in `options`. Passes when
+    /// `options` has no record.
+    fn check_rebuild_graph(&self, options: &PipelineOptions) -> Result<(), RunnerError>;
 }
 
 impl PipelineInternals for Pipeline {
@@ -451,5 +461,13 @@ impl PipelineInternals for Pipeline {
 
     fn add_impulse(&self) -> (String, PCollection<Vec<u8>>) {
         self.add_impulse()
+    }
+
+    fn record_rebuild_graph(&self, options: &PipelineOptions) -> Result<(), OptionsError> {
+        self.record_rebuild_graph(options)
+    }
+
+    fn check_rebuild_graph(&self, options: &PipelineOptions) -> Result<(), RunnerError> {
+        self.check_rebuild_graph(options)
     }
 }
