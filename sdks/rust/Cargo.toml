@@ -24,6 +24,7 @@ members = [
     "beam/core",
     "beam/test-utils",
     "beam/harness",
+    "beam/runners/portable",
 ]
 
 [workspace.package]
