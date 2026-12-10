@@ -22,26 +22,144 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
-use beam::options::{OptionsError, PipelineOptions, WorkerOptions, resolve_container_image};
+use beam::options::{OptionsError, PipelineOptionGroup, PipelineOptions, WorkerOptions};
 use beam::pipeline::{
-    DockerEnvironment, URN_ARTIFACT_TYPE_FILE, URN_ENV_DEFAULT, URN_ENV_DOCKER, URN_FLATTEN,
-    URN_GROUP_BY_KEY, URN_IMPULSE, URN_RUST_ARTIFACT_ROLE_WORKER_BINARY, URN_TEST_STREAM,
-    standard_capabilities,
+    DockerEnvironment, URN_ARTIFACT_TYPE_FILE, URN_ENV_DEFAULT, URN_ENV_DOCKER, URN_ENV_EXTERNAL,
+    URN_FLATTEN, URN_GROUP_BY_KEY, URN_IMPULSE, URN_RUST_ARTIFACT_ROLE_WORKER_BINARY,
+    URN_TEST_STREAM, standard_capabilities,
 };
 use beam_model::pipeline::{
-    AnyOfEnvironmentPayload, ArtifactFilePayload, ArtifactInformation, Components, DockerPayload,
-    Environment, PTransform,
+    ApiServiceDescriptor, ArtifactFilePayload, ArtifactInformation, Components, DockerPayload,
+    Environment, ExternalPayload, PTransform, ProcessPayload,
 };
 use prost::Message;
+use serde::Deserialize;
 use tracing::info;
 
-use crate::options::{PortableOptions, docker_environment_for_portable};
+use crate::options::{EnvironmentType, PortableOptions, docker_environment_for_portable};
 
 /// An environment whose worker runs as an external subprocess.
 pub const URN_ENV_PROCESS: &str = "beam:env:process:v1";
 
-/// Environment URN wrapping alternative sub-environments with their own dependencies and images.
-pub(crate) const URN_ENV_ANYOF: &str = "beam:env:anyof:v1";
+/// JSON payload parsed from `--environment_config` when `--environment_type=PROCESS`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProcessConfig {
+    #[serde(default)]
+    os: Option<String>,
+    #[serde(default)]
+    arch: Option<String>,
+    command: String,
+    #[serde(default)]
+    env: Option<HashMap<String, String>>,
+}
+
+/// Resolved execution environment ready to bind onto a pipeline proto.
+pub(crate) enum ResolvedEnvironment {
+    /// Docker container environment with image and optional worker binary dependency.
+    Docker(Environment),
+    /// Remote external worker pool endpoint.
+    External(Environment),
+    /// Subprocess worker environment with `ProcessPayload`.
+    Process(Environment),
+    /// Local in-process loopback worker pool started per job.
+    Loopback,
+}
+
+impl ResolvedEnvironment {
+    /// Returns `true` when this environment runs workers inside the submitting process.
+    pub(crate) fn is_loopback(&self) -> bool {
+        matches!(self, Self::Loopback)
+    }
+}
+
+/// Resolves the worker execution environment from `portable` and `worker` options.
+pub(crate) fn resolve_environment(
+    portable: &PortableOptions,
+    worker: &WorkerOptions,
+) -> Result<ResolvedEnvironment, OptionsError> {
+    match portable.environment_type {
+        None | Some(EnvironmentType::Docker) => {
+            let docker =
+                docker_environment_for_portable(portable, worker)?.map(build_docker_environment);
+            Ok(docker.map_or(ResolvedEnvironment::Loopback, ResolvedEnvironment::Docker))
+        }
+        Some(EnvironmentType::Loopback) => {
+            let _ = docker_environment_for_portable(portable, worker)?;
+            Ok(ResolvedEnvironment::Loopback)
+        }
+        Some(EnvironmentType::External) => {
+            let endpoint = required_config(
+                portable,
+                "--environment_type=EXTERNAL requires --environment_config with the worker pool \
+                 address",
+            )?;
+            let _ = docker_environment_for_portable(portable, worker)?;
+            let dependencies = worker_binary_dependencies(worker);
+            Ok(ResolvedEnvironment::External(external_environment(
+                endpoint,
+                dependencies,
+            )))
+        }
+        Some(EnvironmentType::Process) => {
+            let raw_config = required_config(
+                portable,
+                "--environment_type=PROCESS requires --environment_config JSON with a 'command' \
+                 field",
+            )?;
+            let _ = docker_environment_for_portable(portable, worker)?;
+            let config: ProcessConfig =
+                serde_json::from_str(raw_config).map_err(|err| OptionsError::Validation {
+                    group: PortableOptions::group_name(),
+                    message: format!("invalid PROCESS --environment_config JSON: {err}"),
+                })?;
+            let command = config.command.trim();
+            if command.is_empty() {
+                return Err(OptionsError::Validation {
+                    group: PortableOptions::group_name(),
+                    message: "PROCESS --environment_config requires a non-empty 'command' field"
+                        .to_string(),
+                });
+            }
+            let dependencies = worker_binary_dependencies(worker);
+            Ok(ResolvedEnvironment::Process(process_environment(
+                &ProcessPayload {
+                    os: config.os.as_deref().map_or("", str::trim).to_string(),
+                    arch: config.arch.as_deref().map_or("", str::trim).to_string(),
+                    command: command.to_string(),
+                    env: config.env.unwrap_or_default(),
+                },
+                dependencies,
+            )))
+        }
+    }
+}
+
+fn required_config<'a>(
+    portable: &'a PortableOptions,
+    missing_message: &str,
+) -> Result<&'a str, OptionsError> {
+    portable
+        .environment_config
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| OptionsError::Validation {
+            group: PortableOptions::group_name(),
+            message: missing_message.to_string(),
+        })
+}
+
+fn worker_binary_dependencies(worker: &WorkerOptions) -> Vec<ArtifactInformation> {
+    worker
+        .worker_binary
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(worker_binary_dependency)
+        .into_iter()
+        .collect()
+}
 
 /// True for transforms the runner executes itself rather than in an SDK environment.
 fn is_runner_transform(transform: &PTransform) -> bool {
@@ -78,6 +196,43 @@ fn docker_environment(
             container_image: container_image.into(),
         }
         .encode_to_vec(),
+        display_data: Vec::new(),
+        capabilities: standard_capabilities(),
+        resource_hints: HashMap::new(),
+        dependencies,
+    }
+}
+
+/// Constructs an `Environment` definition for external worker pool execution.
+pub(crate) fn external_environment(
+    endpoint: impl Into<String>,
+    dependencies: Vec<ArtifactInformation>,
+) -> Environment {
+    Environment {
+        urn: URN_ENV_EXTERNAL.to_string(),
+        payload: ExternalPayload {
+            endpoint: Some(ApiServiceDescriptor {
+                url: endpoint.into(),
+                authentication: None,
+            }),
+            params: HashMap::new(),
+        }
+        .encode_to_vec(),
+        display_data: Vec::new(),
+        capabilities: standard_capabilities(),
+        resource_hints: HashMap::new(),
+        dependencies,
+    }
+}
+
+/// Constructs an `Environment` definition for subprocess execution.
+fn process_environment(
+    payload: &ProcessPayload,
+    dependencies: Vec<ArtifactInformation>,
+) -> Environment {
+    Environment {
+        urn: URN_ENV_PROCESS.to_string(),
+        payload: payload.encode_to_vec(),
         display_data: Vec::new(),
         capabilities: standard_capabilities(),
         resource_hints: HashMap::new(),
@@ -152,50 +307,6 @@ pub fn bind_pipeline_environment(
         .values_mut()
         .filter(|ws| is_this_sdks(&ws.environment_id))
         .for_each(|ws| ws.environment_id = env_id.to_string());
-}
-
-fn apply_overrides_to_environment(env: &mut Environment, overrides: &[String]) -> bool {
-    if env.urn == URN_ENV_DOCKER
-        && !env.payload.is_empty()
-        && let Ok(mut payload) = DockerPayload::decode(env.payload.as_slice())
-    {
-        let resolved = resolve_container_image(&payload.container_image, overrides);
-        if resolved != payload.container_image {
-            info!(
-                "Overriding environment container image '{}' -> '{}'",
-                payload.container_image, resolved
-            );
-            payload.container_image = resolved;
-            env.payload = payload.encode_to_vec();
-            return true;
-        }
-        return false;
-    }
-    if env.urn == URN_ENV_ANYOF
-        && let Ok(mut any_of) = AnyOfEnvironmentPayload::decode(env.payload.as_slice())
-    {
-        let mut changed = false;
-        for sub_env in &mut any_of.environments {
-            changed |= apply_overrides_to_environment(sub_env, overrides);
-        }
-        if changed {
-            env.payload = any_of.encode_to_vec();
-        }
-        return changed;
-    }
-    false
-}
-
-/// Applies caller-configured container image overrides to Docker environments, including
-/// Docker alternatives inside `beam:env:anyof:v1`.
-#[doc(hidden)]
-pub fn apply_container_image_overrides(components: &mut Components, overrides: &[String]) {
-    if overrides.is_empty() {
-        return;
-    }
-    for env in components.environments.values_mut() {
-        let _ = apply_overrides_to_environment(env, overrides);
-    }
 }
 
 /// Fields that determine whether two environments are interchangeable.

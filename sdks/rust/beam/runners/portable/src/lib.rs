@@ -19,22 +19,27 @@
 
 //! Generic Apache Beam portable runner and shared JobService client.
 //!
-//! Defines [`PortableOptions`], [`EnvironmentType`], reverse `ArtifactStagingService` v2
-//! staging, and in-process `LOOPBACK` worker pools for portable Beam runners.
+//! Submits pipelines over the Beam Job Management API (`JobService`), serves local
+//! dependencies over `ArtifactStagingService` v2, and manages in-process `LOOPBACK`
+//! worker pools for any portable runner.
 
 pub(crate) mod environment;
 pub(crate) mod options;
+pub(crate) mod runner;
 pub(crate) mod staging;
 pub(crate) mod worker_pool;
 
 #[doc(hidden)]
 pub use environment::{
-    URN_ENV_PROCESS, apply_container_image_overrides, bind_pipeline_environment,
-    docker_environment_for, merge_identical_environments,
+    URN_ENV_PROCESS, bind_pipeline_environment, docker_environment_for,
+    merge_identical_environments,
 };
 pub use options::{EnvironmentType, PortableOptions};
 #[doc(hidden)]
 pub use options::{docker_environment_for_portable, portable_pipeline_options};
+#[doc(hidden)]
+pub use runner::{JobFollowMode, PreparedLaunch, SubmissionConfig, follow_job, terminal_outcome};
+pub use runner::{PortableRunner, PortableRunnerError};
 pub use staging::StagingError;
 #[doc(hidden)]
 pub use staging::{declares_dependencies, localize_deferred_dependencies, stage_artifacts};

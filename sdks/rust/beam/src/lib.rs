@@ -40,6 +40,12 @@ pub mod logging {
     pub use beam_harness::logging::init_logging;
 }
 
+pub mod runners {
+    pub use beam_core::runners::*;
+
+    #[cfg(feature = "portable")]
+    pub use beam_runner_portable as portable;
+}
 
 /// Force-links optional dependencies so that their `inventory` registrations stay.
 ///
@@ -50,6 +56,9 @@ mod link {
 
     #[cfg(feature = "harness")]
     pub(crate) use beam_harness as _;
+
+    #[cfg(feature = "portable")]
+    pub(crate) use beam_runner_portable as _;
 }
 
 /// All that an ordinary pipeline needs.
