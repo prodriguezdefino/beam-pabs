@@ -31,6 +31,7 @@ pub mod constants;
 pub mod environment;
 pub mod error;
 pub mod graph;
+pub(crate) mod rebuild;
 pub mod resources;
 pub mod roots;
 pub mod validation;
