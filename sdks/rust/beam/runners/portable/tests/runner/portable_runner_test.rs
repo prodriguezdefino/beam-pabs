@@ -20,12 +20,15 @@
 //! Integration tests for `PortableRunner` and `PortableJob` against an in-process fake JobService.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use beam::options::PipelineOptions;
 use beam::pipeline::{
     URN_ARTIFACT_TYPE_FILE, URN_ENV_DOCKER, URN_ENV_EXTERNAL, URN_RUST_ARTIFACT_ROLE_WORKER_BINARY,
 };
-use beam::runners::{JobState, RunnerError, registered_runners, runner_for};
+use beam::runners::{
+    JobHandle, JobState, PipelineRunner, RunnerError, registered_runners, runner_for,
+};
 use beam_model::job_management::job_state;
 use beam_model::pipeline::{ArtifactFilePayload, DockerPayload, ExternalPayload, ProcessPayload};
 use beam_runner_portable::{PortableRunner, PortableRunnerError, URN_ENV_PROCESS};
@@ -276,7 +279,59 @@ async fn portable_runner_binds_all_four_environments_and_forwards_options() {
 }
 
 #[tokio::test]
-async fn portable_runner_handles_detached_and_cancelled_runs() {
+async fn portable_job_handle_supports_state_cancel_drain_and_wait() {
+    let server = start_fake_job_service(job_state::Enum::Done, true, false).await;
+    let opts = PipelineOptions::parse_from([
+        "app",
+        "--runner=portable",
+        &format!("--endpoint={}", server.endpoint),
+        "--environment_type=EXTERNAL",
+        "--environment_config=localhost:50000",
+    ]);
+    let runner = PortableRunner::with_options(opts);
+    let handle: Box<dyn JobHandle> = runner.submit(&seed_pipeline()).await.expect("submit");
+    assert_eq!(handle.job_id(), "job-1");
+    assert_eq!(handle.state().await.unwrap(), JobState::Running);
+    let _ = handle.metrics().await.unwrap();
+
+    handle.cancel().await.unwrap();
+    assert_eq!(*server.cancelled.lock().unwrap(), vec!["job-1".to_string()]);
+
+    let drain_err = handle.drain().await.unwrap_err();
+    assert!(
+        matches!(
+            drain_err,
+            RunnerError::Unsupported {
+                runner: "portable",
+                operation: "drain"
+            }
+        ),
+        "{drain_err:?}"
+    );
+
+    let done = handle.wait_until_finish(None).await.unwrap();
+    assert_eq!(done.state, JobState::Done);
+
+    // Implemented drain returns Ok(()) and wait_until_finish(Some(timeout)) returns Running.
+    let open_server = start_fake_job_service(job_state::Enum::Running, false, true).await;
+    let open_opts = PipelineOptions::parse_from([
+        "app",
+        "--runner=portable",
+        &format!("--endpoint={}", open_server.endpoint),
+        "--environment_type=EXTERNAL",
+        "--environment_config=localhost:50000",
+    ]);
+    let open_handle = PortableRunner::with_options(open_opts)
+        .submit(&seed_pipeline())
+        .await
+        .expect("submit");
+    open_handle.drain().await.expect("drain succeeds");
+    let timed_out = open_handle
+        .wait_until_finish(Some(Duration::from_millis(50)))
+        .await
+        .expect("timeout returns non-terminal state");
+    assert_eq!(timed_out.state, JobState::Running);
+
     // PortableRunner with --runner_option=attachedMode=false detaches on UNSPECIFIED without hang.
     let detached_server = start_fake_job_service(job_state::Enum::Unspecified, true, true).await;
     let detached_opts = PipelineOptions::parse_from([
