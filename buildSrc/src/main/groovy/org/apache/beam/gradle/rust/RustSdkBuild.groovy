@@ -80,6 +80,9 @@ class RustSdkBuild {
   /** With {@code --continue}, Cargo and nextest run all matching tests and report all failures. */
   final List<String> noFailFast
 
+  /** Extra environment variables merged into {@code testWorkspace} and {@code testDoctests}. */
+  final Map<String, String> testExtraEnv = new LinkedHashMap<>()
+
   @PackageScope
   RustSdkBuild(Project project, RustSdkExtension extension) {
     this.project = project

@@ -262,7 +262,9 @@ class RustTestTasks {
             build.noFailFast,
             testConcurrency,
             build.testArgs)
-        task.execCargo(build.rustDir, RustSdkBuild.testEnvironment(build.versions), cmd)
+        Map<String, String> procEnv = RustSdkBuild.testEnvironment(build.versions)
+        procEnv.putAll(build.testExtraEnv)
+        task.execCargo(build.rustDir, procEnv, cmd)
       }
     }
   }
@@ -294,7 +296,9 @@ class RustTestTasks {
             build.noFailFast,
             testConcurrency,
             build.testArgs)
-        task.execCargo(build.rustDir, RustSdkBuild.testEnvironment(build.versions), cmd)
+        Map<String, String> procEnv = RustSdkBuild.testEnvironment(build.versions)
+        procEnv.putAll(build.testExtraEnv)
+        task.execCargo(build.rustDir, procEnv, cmd)
       }
     }
   }
