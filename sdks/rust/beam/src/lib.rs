@@ -70,10 +70,10 @@ mod link {
 /// All that an ordinary pipeline needs.
 ///
 /// Holds the core prelude (`apply` style: `pcoll.apply(Map::new(..))`),
-/// and [`run`](beam_core::runners::run).
+/// [`run`](beam_core::runners::run) and [`submit`](beam_core::runners::submit).
 pub mod prelude {
     pub use beam_core::prelude::*;
 
 
-    pub use beam_core::runners::run;
+    pub use beam_core::runners::{run, submit};
 }
