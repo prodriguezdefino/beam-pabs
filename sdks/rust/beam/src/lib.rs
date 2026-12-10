@@ -45,6 +45,9 @@ pub mod runners {
 
     #[cfg(feature = "portable")]
     pub use beam_runner_portable as portable;
+
+    #[cfg(feature = "prism")]
+    pub use beam_runner_prism as prism;
 }
 
 /// Force-links optional dependencies so that their `inventory` registrations stay.
@@ -59,6 +62,9 @@ mod link {
 
     #[cfg(feature = "portable")]
     pub(crate) use beam_runner_portable as _;
+
+    #[cfg(feature = "prism")]
+    pub(crate) use beam_runner_prism as _;
 }
 
 /// All that an ordinary pipeline needs.

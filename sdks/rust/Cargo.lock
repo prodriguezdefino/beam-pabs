@@ -86,6 +86,7 @@ dependencies = [
  "apache-beam-harness",
  "apache-beam-model",
  "apache-beam-runner-portable",
+ "apache-beam-runner-prism",
 ]
 
 [[package]]
@@ -177,6 +178,19 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tonic",
+ "tracing",
+]
+
+[[package]]
+name = "apache-beam-runner-prism"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam-core",
+ "apache-beam-runner-portable",
+ "async-trait",
+ "inventory",
+ "thiserror",
+ "tokio",
  "tracing",
 ]
 

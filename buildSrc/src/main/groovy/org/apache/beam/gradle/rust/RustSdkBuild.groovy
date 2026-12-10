@@ -75,6 +75,10 @@ class RustSdkBuild {
   final File workspaceTestManifest
   /** The {@code test_<pkg>} task of each crate. */
   final Map<String, TaskProvider<Task>> testTasks = new LinkedHashMap<>()
+  /** Extra environment variables passed to each crate's test task. */
+  final Map<String, Map<String, String>> crateExtraEnv = new LinkedHashMap<>()
+  /** Extra environment variables passed to {@code testWorkspaceDoctests}. */
+  final Map<String, String> doctestExtraEnv = new LinkedHashMap<>()
 
   RustSdkBuild(Project project, RustSdkExtension extension) {
     this.project = project
