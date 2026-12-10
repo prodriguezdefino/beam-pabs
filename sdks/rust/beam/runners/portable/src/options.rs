@@ -146,6 +146,13 @@ impl PortableOptions {
             .filter(|s| !s.is_empty())
             .unwrap_or(default)
     }
+
+    /// Returns `--output_executable_path`, if set and non-empty.
+    pub(crate) fn output_executable_path(&self) -> Option<&str> {
+        self.output_executable_path
+            .as_deref()
+            .filter(|s| !s.is_empty())
+    }
 }
 
 inventory::submit! { OptionGroupRegistration::of::<PortableOptions>() }
