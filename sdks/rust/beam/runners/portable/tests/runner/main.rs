@@ -17,5 +17,8 @@
  * under the License.
  */
 
+mod fake_job_service;
+mod follow_job_test;
+mod portable_runner_test;
 mod staging_test;
 mod worker_pool_test;
