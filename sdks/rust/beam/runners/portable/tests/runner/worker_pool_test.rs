@@ -20,9 +20,12 @@
 //! Tests for the in-process loopback `WorkerPool` gRPC server.
 
 use std::collections::HashMap;
+use std::env;
+use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
+use beam::options::PipelineOptions;
 use beam_model::fn_execution::beam_fn_control_server::{BeamFnControl, BeamFnControlServer};
 use beam_model::fn_execution::beam_fn_data_server::{BeamFnData, BeamFnDataServer};
 use beam_model::fn_execution::beam_fn_external_worker_pool_client::BeamFnExternalWorkerPoolClient;
@@ -143,7 +146,7 @@ fn start_request(worker_id: &str, control: &str) -> StartWorkerRequest {
 #[tokio::test]
 async fn test_worker_pool_lifecycle() {
     let (control, mut events) = start_fake_fn_api().await;
-    let mut pool = WorkerPool::start(None, Arc::new(HashMap::new()))
+    let mut pool = WorkerPool::start(None, Arc::new(HashMap::new()), &PipelineOptions::default())
         .await
         .expect("WorkerPool must start on ephemeral port");
     assert_eq!(pool.endpoint(), format!("127.0.0.1:{}", pool.port()));
@@ -248,7 +251,7 @@ async fn test_worker_pool_lifecycle() {
 #[tokio::test]
 async fn dropping_the_worker_pool_stops_its_workers() {
     let (control, mut events) = start_fake_fn_api().await;
-    let pool = WorkerPool::start(None, Arc::new(HashMap::new()))
+    let pool = WorkerPool::start(None, Arc::new(HashMap::new()), &PipelineOptions::default())
         .await
         .expect("WorkerPool must start on ephemeral port");
     let mut client = BeamFnExternalWorkerPoolClient::connect(format!("http://{}", pool.endpoint()))
@@ -274,7 +277,7 @@ async fn dropping_the_worker_pool_stops_its_workers() {
 
 #[tokio::test]
 async fn test_worker_pool_rejects_invalid_start_worker_requests() {
-    let mut pool = WorkerPool::start(None, Arc::default())
+    let mut pool = WorkerPool::start(None, Arc::default(), &PipelineOptions::default())
         .await
         .expect("start WorkerPool");
     let mut client = BeamFnExternalWorkerPoolClient::connect(format!("http://{}", pool.endpoint()))
@@ -311,4 +314,55 @@ async fn test_worker_pool_rejects_invalid_start_worker_requests() {
     );
 
     pool.stop().await;
+}
+
+const OPTIONS_CHILD_ENV: &str = "BEAM_PORTABLE_WORKER_OPTIONS_TEST_CHILD";
+const OPTIONS_TEST: &str = "worker_pool_test::a_loopback_worker_gets_the_pipeline_options";
+
+async fn start_a_worker_with_debug_logs() {
+    assert!(!tracing::enabled!(tracing::Level::DEBUG));
+    let (control, mut events) = start_fake_fn_api().await;
+    let options = PipelineOptions::parse_from(["test", "--default_sdk_harness_log_level=debug"]);
+    let mut pool = WorkerPool::start(None, Arc::new(HashMap::new()), &options)
+        .await
+        .expect("WorkerPool must start on ephemeral port");
+    let mut client = BeamFnExternalWorkerPoolClient::connect(format!("http://{}", pool.endpoint()))
+        .await
+        .expect("pool must serve gRPC");
+    client
+        .start_worker(start_request("w1", &control))
+        .await
+        .unwrap();
+    assert_eq!(
+        next_event(&mut events).await,
+        ControlEvent::Connected("w1".into())
+    );
+
+    assert!(
+        tracing::enabled!(tracing::Level::DEBUG),
+        "the worker sets the log level of the options"
+    );
+    pool.stop().await;
+}
+
+#[tokio::test]
+async fn a_loopback_worker_gets_the_pipeline_options() {
+    if env::var_os(OPTIONS_CHILD_ENV).is_some() {
+        start_a_worker_with_debug_logs().await;
+        return;
+    }
+
+    let exe = env::current_exe().expect("path of the running test binary");
+    let out = Command::new(exe)
+        .args(["--exact", OPTIONS_TEST, "--nocapture", "--test-threads=1"])
+        .env(OPTIONS_CHILD_ENV, "1")
+        .env_remove("RUST_LOG")
+        .output()
+        .expect("run the child test process");
+    assert!(
+        out.status.success(),
+        "child failed:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }

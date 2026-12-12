@@ -40,12 +40,14 @@ test = false
 # Default features include `prism`, and features are additive, so `dataflow` alone also
 # links Prism. Set `default-features = false` to build without Prism.
 [features]
-default = ["fluent", "io-file", "derive", "prism"]
+default = ["fluent", "io-file", "derive", "prism", "external"]
 mimalloc = ["dep:mimalloc"]
 fluent = ["dep:beam_fluent"]
 io-file = ["dep:beam_io_file"]
 gcp-gcs = ["dep:beam_io_gcp", "beam_io_gcp/gcs", "beam_io_gcp/options", "beam_io_gcp/secret-manager", "io-file"]
 derive = ["beam_core/derive"]
+external = ["dep:beam_external"]
+expansion = ["dep:beam_expansion"]
 harness = ["dep:beam_harness"]
 dataflow = ["dep:beam_runner_dataflow", "harness"]
 portable = ["dep:beam_runner_portable", "harness"]
@@ -60,6 +62,8 @@ beam_harness = { workspace = true, optional = true }
 beam_io_file = { workspace = true, optional = true }
 beam_io_gcp = { workspace = true, optional = true }
 beam_runner_dataflow = { workspace = true, optional = true }
+beam_external = { workspace = true, optional = true }
+beam_expansion = { workspace = true, optional = true }
 beam_runner_portable = { workspace = true, optional = true }
 beam_runner_prism = { workspace = true, optional = true }
 beam_testing = { workspace = true, optional = true }

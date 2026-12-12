@@ -92,6 +92,8 @@ name = "apache-beam"
 version = "2.79.0-SNAPSHOT"
 dependencies = [
  "apache-beam-core",
+ "apache-beam-expansion",
+ "apache-beam-external",
  "apache-beam-fluent",
  "apache-beam-harness",
  "apache-beam-io-file",
@@ -142,6 +144,46 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.6",
+]
+
+[[package]]
+name = "apache-beam-expansion"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam-core",
+ "apache-beam-harness",
+ "apache-beam-model",
+ "async-trait",
+ "clap",
+ "inventory",
+ "prost",
+ "tokio",
+ "tonic",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "apache-beam-external"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam-core",
+ "apache-beam-external",
+ "apache-beam-model",
+ "apache-beam-test-utils",
+ "clap",
+ "libc",
+ "prost",
+ "serde",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
 ]
 
 [[package]]

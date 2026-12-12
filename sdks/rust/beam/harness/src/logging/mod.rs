@@ -69,7 +69,7 @@ pub fn clear_global_client(client: &LoggingClient) {
 }
 
 /// A `BeamFnLoggingLayer` on the global handle.
-pub fn create_layer() -> BeamFnLoggingLayer {
+fn create_layer() -> BeamFnLoggingLayer {
     BeamFnLoggingLayer::new(global_handle().clone())
 }
 
