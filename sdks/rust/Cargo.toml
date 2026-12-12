@@ -33,7 +33,10 @@ members = [
     "beam/io/arrow",
     "beam/io/parquet",
     "beam/io/avro",
+    "beam/io/proto",
     "beam/io/json",
+    "beam/io/kafka",
+    "beam/io/kafka/expansion-service",
     "beam/io/tfrecord",
     "beam/test-utils",
     "beam/harness",
@@ -107,6 +110,7 @@ semicolon_if_nothing_returned = "warn"
 [workspace.dependencies]
 prost = "0.14"
 prost-types = "0.14"
+prost-reflect = "0.16"
 tonic = { version = "0.14", features = ["tls-native-roots"] }
 tonic-prost = "0.14"
 tonic-prost-build = "0.14"
@@ -154,7 +158,7 @@ crc32c = "0.6"
 foldhash = "0.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
-base64 = "0.22"
+base64 = "0.23"
 moka = { version = "0.12", default-features = false, features = ["sync"] }
 arc-swap = "1.7"
 serde-saphyr = "1"
@@ -169,9 +173,12 @@ libc = "0.2"
 arrow-array = { version = "58.4.1", default-features = false }
 arrow-buffer = { version = "58.4.1", default-features = false }
 arrow-schema = { version = "58.4.1", default-features = false }
+arrow-cast = { version = "58.4.1", default-features = false }
 arrow-ipc = { version = "58.4.1", default-features = false, features = ["lz4", "zstd"] }
 parquet = { version = "58.4.1", default-features = false, features = ["arrow", "flate2-zlib-rs", "lz4", "snap", "zstd"] }
 arrow-avro = { version = "58.4.1", default-features = false, features = ["deflate", "snappy", "zstd"] }
+apache-avro = { version = "0.21.0", default-features = false }
+rdkafka = { version = "0.39", default-features = false, features = ["libz-static", "zstd", "ssl-vendored", "tokio"] }
 proptest = "1"
 
 # Internal workspace crates
@@ -192,7 +199,9 @@ beam_io_managed = { package = "apache-beam-io-managed", path = "beam/io/managed"
 beam_io_arrow = { package = "apache-beam-io-arrow", path = "beam/io/arrow", version = "2.79.0-SNAPSHOT" }
 beam_io_parquet = { package = "apache-beam-io-parquet", path = "beam/io/parquet", version = "2.79.0-SNAPSHOT" }
 beam_io_avro = { package = "apache-beam-io-avro", path = "beam/io/avro", version = "2.79.0-SNAPSHOT" }
+beam_io_proto = { package = "apache-beam-io-proto", path = "beam/io/proto", version = "2.79.0-SNAPSHOT" }
 beam_io_json = { package = "apache-beam-io-json", path = "beam/io/json", version = "2.79.0-SNAPSHOT" }
+beam_io_kafka = { package = "apache-beam-io-kafka", path = "beam/io/kafka", version = "2.79.0-SNAPSHOT" }
 beam_io_tfrecord = { package = "apache-beam-io-tfrecord", path = "beam/io/tfrecord", version = "2.79.0-SNAPSHOT" }
 beam_runner_portable = { package = "apache-beam-runner-portable", path = "beam/runners/portable", version = "2.79.0-SNAPSHOT" }
 beam_runner_prism = { package = "apache-beam-runner-prism", path = "beam/runners/prism", version = "2.79.0-SNAPSHOT" }
