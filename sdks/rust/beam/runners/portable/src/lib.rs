@@ -24,6 +24,7 @@
 //! worker pools for any portable runner.
 
 pub(crate) mod environment;
+pub(crate) mod job;
 pub(crate) mod options;
 pub(crate) mod runner;
 pub(crate) mod staging;
@@ -34,6 +35,8 @@ pub use environment::{
     URN_ENV_PROCESS, apply_container_image_overrides, bind_pipeline_environment,
     docker_environment_for, merge_identical_environments,
 };
+#[doc(hidden)]
+pub use job::PortableJob;
 pub use options::{EnvironmentType, PortableOptions};
 #[doc(hidden)]
 pub use options::{docker_environment_for_portable, portable_pipeline_options};

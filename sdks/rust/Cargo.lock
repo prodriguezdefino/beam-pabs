@@ -186,12 +186,17 @@ name = "apache-beam-runner-prism"
 version = "2.79.0-SNAPSHOT"
 dependencies = [
  "apache-beam-core",
+ "apache-beam-model",
  "apache-beam-runner-portable",
  "async-trait",
  "inventory",
+ "prost",
  "thiserror",
  "tokio",
+ "tokio-stream",
+ "tonic",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

@@ -26,30 +26,31 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use beam::internals::{MAX_MESSAGE_BYTES, PipelineInternals};
-use beam::metrics::MetricResults;
 use beam::options::{
     DebugOptions, OptionsError, PipelineOptionGroup, PipelineOptions, WorkerOptions,
 };
 use beam::pipeline::Pipeline;
-use beam::runners::{JobState, PipelineResult, PipelineRunner, RunnerError, RunnerRegistration};
+use beam::runners::{
+    JobHandle, JobState, PipelineResult, PipelineRunner, RunnerError, RunnerRegistration,
+};
 use beam_harness::grpc;
 use beam_model::job_management::job_service_client::JobServiceClient;
 use beam_model::job_management::{
-    GetJobMetricsRequest, GetJobStateRequest, JobMessagesRequest, JobMessagesResponse,
-    PrepareJobRequest, RunJobRequest, job_message::MessageImportance, job_messages_response,
-    job_state,
+    JobMessagesResponse, PrepareJobRequest, RunJobRequest, job_message::MessageImportance,
+    job_messages_response, job_state,
 };
 use prost_types::{Struct, value::Kind};
 use thiserror::Error;
 use tokio::time;
 use tokio_stream::{Stream, StreamExt};
-use tonic::{Response, Status};
+use tonic::Status;
 use tracing::{debug, info, warn};
 
 use crate::environment::{
     ResolvedEnvironment, apply_container_image_overrides, bind_pipeline_environment,
     external_environment, merge_identical_environments, resolve_environment,
 };
+use crate::job::PortableJob;
 use crate::options::{PortableOptions, portable_pipeline_options};
 use crate::staging::{
     StagingError, declares_dependencies, localize_deferred_dependencies, stage_artifacts,
@@ -111,7 +112,7 @@ pub struct SubmissionConfig {
     pub endpoint: String,
     /// How to monitor the message stream.
     pub follow_mode: JobFollowMode,
-    /// Optional local server guard kept alive until the run finishes.
+    /// Optional local server guard kept alive until the [`PortableJob`] drops.
     pub keep_alive: Option<Arc<dyn Any + Send + Sync>>,
 }
 
@@ -140,12 +141,16 @@ fn is_detached_option(pipeline_options: &Struct) -> bool {
 }
 
 impl PreparedLaunch {
-    /// Parses and validates options and portable wire options without touching the network or
-    /// spawning local servers.
+    /// Parses and validates options, rebuild metadata, and portable wire options without
+    /// touching the network or spawning local servers.
+    ///
+    /// Set `keeps_handle` to `true` for [`PipelineRunner::submit`] (the caller retains the
+    /// [`JobHandle`]), and `false` for [`PipelineRunner::run`].
     pub fn prepare(
         pipeline: &Pipeline,
         options: &PipelineOptions,
         default_job_name: &'static str,
+        keeps_handle: bool,
     ) -> Result<Self, PortableRunnerError> {
         let debug: DebugOptions = options.view_as()?;
         let wait = debug.should_wait_until_finish();
@@ -168,7 +173,7 @@ impl PreparedLaunch {
             }
             .into());
         }
-        if !wait && environment.is_loopback() {
+        if !keeps_handle && !wait && environment.is_loopback() {
             return Err(OptionsError::Validation {
                 group: DebugOptions::group_name(),
                 message: "--async_job cannot be used with LOOPBACK environment; pass \
@@ -193,9 +198,11 @@ impl PreparedLaunch {
             None => default_job_name.to_string(),
         };
 
-        // Fork so setting the default job name never mutates the caller's shared GroupCache.
+        // Fork so recording the rebuild graph and default job name never mutates the caller's
+        // shared GroupCache.
         let mut job_options = options.fork();
         job_options.job_name = Some(job_name.clone());
+        pipeline.record_rebuild_graph(&job_options)?;
         let snapshot = job_options.snapshot_with_groups_of(&pipeline.options())?;
         let pipeline_options = portable_pipeline_options(&snapshot, &portable.runner_option)?;
         let detached = is_detached_option(&pipeline_options);
@@ -250,13 +257,12 @@ impl PreparedLaunch {
             })
     }
 
-    /// Submits `pipeline` to the portable JobService and waits for completion when enabled.
-    pub async fn run(
+    /// Submits `pipeline` to the portable JobService and returns the live [`PortableJob`].
+    pub async fn submit(
         self,
         pipeline: &Pipeline,
         config: SubmissionConfig,
-    ) -> Result<PipelineResult, PortableRunnerError> {
-        let _keep_alive = config.keep_alive;
+    ) -> Result<PortableJob, PortableRunnerError> {
         let job_endpoint = grpc::with_scheme(&config.endpoint);
         let mut worker_pool_opt: Option<WorkerPool> = None;
         let mut proto_pipeline = pipeline.to_proto();
@@ -369,65 +375,14 @@ impl PreparedLaunch {
             config.runner_name
         );
 
-        if !self.wait {
-            let event = job_client
-                .get_state(GetJobStateRequest {
-                    job_id: job_id.clone(),
-                })
-                .await?
-                .into_inner();
-            let state =
-                job_state::Enum::try_from(event.state).map_or(JobState::Unknown, JobState::from);
-            return Ok(PipelineResult::new(job_id, state));
-        }
-
-        let outcome = follow_job(
-            &job_id,
+        Ok(PortableJob::new(
+            job_id,
             config.runner_name,
             config.follow_mode,
-            || {
-                let mut client = job_client.clone();
-                let request = JobMessagesRequest {
-                    job_id: job_id.clone(),
-                };
-                async move {
-                    client
-                        .get_message_stream(request)
-                        .await
-                        .map(Response::into_inner)
-                }
-            },
-            || {
-                let mut client = job_client.clone();
-                let request = GetJobStateRequest {
-                    job_id: job_id.clone(),
-                };
-                async move {
-                    client
-                        .get_state(request)
-                        .await
-                        .map(|resp| resp.into_inner().state)
-                }
-            },
-        )
-        .await;
-
-        if let Some(mut pool) = worker_pool_opt {
-            pool.stop().await;
-        }
-        let mut res = outcome?;
-        if res.state == JobState::Done
-            && let Ok(metrics_resp) = job_client
-                .get_job_metrics(GetJobMetricsRequest { job_id })
-                .await
-            && let Some(metric_results) = metrics_resp.into_inner().metrics
-        {
-            res.metrics = Some(MetricResults::from_monitoring_infos(
-                &metric_results.attempted,
-                &metric_results.committed,
-            ));
-        }
-        Ok(res)
+            job_client,
+            worker_pool_opt,
+            config.keep_alive,
+        ))
     }
 }
 
@@ -453,12 +408,18 @@ impl PortableRunner {
         &self.options
     }
 
-    async fn run_typed(&self, pipeline: &Pipeline) -> Result<PipelineResult, PortableRunnerError> {
-        let launch = PreparedLaunch::prepare(pipeline, &self.options, "rust_beam_job")?;
+    async fn start(
+        &self,
+        pipeline: &Pipeline,
+        keeps_handle: bool,
+    ) -> Result<(PortableJob, bool), PortableRunnerError> {
+        let launch =
+            PreparedLaunch::prepare(pipeline, &self.options, "rust_beam_job", keeps_handle)?;
         let endpoint = launch.require_endpoint(PortableOptions::group_name())?;
+        let wait = launch.should_wait();
         let follow_mode = launch.follow_mode();
-        launch
-            .run(
+        let job = launch
+            .submit(
                 pipeline,
                 SubmissionConfig {
                     runner_name: "portable",
@@ -467,7 +428,8 @@ impl PortableRunner {
                     keep_alive: None,
                 },
             )
-            .await
+            .await?;
+        Ok((job, wait))
     }
 }
 
@@ -494,9 +456,19 @@ inventory::submit! { RunnerRegistration { name: "portablerunner", factory: creat
 #[async_trait]
 impl PipelineRunner for PortableRunner {
     async fn run(&self, pipeline: &Pipeline) -> Result<PipelineResult, RunnerError> {
-        self.run_typed(pipeline)
+        let (job, wait) = self
+            .start(pipeline, false)
             .await
-            .map_err(RunnerError::execution)
+            .map_err(RunnerError::execution)?;
+        job.complete(wait).await.map_err(RunnerError::execution)
+    }
+
+    async fn submit(&self, pipeline: &Pipeline) -> Result<Box<dyn JobHandle>, RunnerError> {
+        let (job, _) = self
+            .start(pipeline, true)
+            .await
+            .map_err(RunnerError::execution)?;
+        Ok(Box::new(job))
     }
 }
 

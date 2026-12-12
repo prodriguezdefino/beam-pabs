@@ -270,6 +270,7 @@ impl ArtifactStagingService for FakeJobService {
 pub(crate) struct FakeServer {
     pub(crate) endpoint: String,
     pub(crate) prepared: Arc<Mutex<Option<PrepareJobRequest>>>,
+    pub(crate) cancelled: Arc<Mutex<Vec<String>>>,
     pub(crate) staged_bytes: Arc<Mutex<Vec<u8>>>,
     handles: Vec<JoinHandle<()>>,
 }
@@ -331,6 +332,7 @@ pub(crate) async fn start_fake_job_service(
     FakeServer {
         endpoint,
         prepared,
+        cancelled,
         staged_bytes,
         handles: vec![job_handle, staging_handle],
     }

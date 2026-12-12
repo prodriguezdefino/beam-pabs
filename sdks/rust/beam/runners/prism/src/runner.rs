@@ -21,12 +21,18 @@
 
 use std::any::Any;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
+use beam::metrics::MetricResults;
 use beam::options::{DebugOptions, OptionsError, PipelineOptionGroup, PipelineOptions};
 use beam::pipeline::Pipeline;
-use beam::runners::{PipelineResult, PipelineRunner, RunnerError, RunnerRegistration};
-use beam_runner_portable::{JobFollowMode, PortableRunnerError, PreparedLaunch, SubmissionConfig};
+use beam::runners::{
+    JobHandle, JobState, PipelineResult, PipelineRunner, RunnerError, RunnerRegistration,
+};
+use beam_runner_portable::{
+    JobFollowMode, PortableJob, PortableRunnerError, PreparedLaunch, SubmissionConfig,
+};
 use thiserror::Error;
 
 use crate::server::{PrismServer, PrismServerError};
@@ -64,14 +70,19 @@ impl PrismRunner {
         &self.options
     }
 
-    async fn run_typed(&self, pipeline: &Pipeline) -> Result<PipelineResult, PrismRunnerError> {
+    async fn start(
+        &self,
+        pipeline: &Pipeline,
+        keeps_handle: bool,
+    ) -> Result<(PortableJob, bool), PrismRunnerError> {
         // Resolve options first so a misconfigured launch fails before Prism spawns.
-        let launch = PreparedLaunch::prepare(pipeline, &self.options, "rust_beam_job")?;
+        let launch =
+            PreparedLaunch::prepare(pipeline, &self.options, "rust_beam_job", keeps_handle)?;
         let wait = launch.should_wait();
         let (endpoint, keep_alive): (String, Option<Arc<dyn Any + Send + Sync>>) =
             match launch.configured_endpoint() {
                 Some(ep) => (ep.to_string(), None),
-                None if !wait => {
+                None if !keeps_handle && !wait => {
                     return Err(PortableRunnerError::Options(OptionsError::Validation {
                         group: DebugOptions::group_name(),
                         message: "--async_job requires --endpoint (an auto-started Prism server \
@@ -87,8 +98,8 @@ impl PrismRunner {
                 }
             };
 
-        Ok(launch
-            .run(
+        let job = launch
+            .submit(
                 pipeline,
                 SubmissionConfig {
                     runner_name: "prism",
@@ -97,7 +108,8 @@ impl PrismRunner {
                     keep_alive,
                 },
             )
-            .await?)
+            .await?;
+        Ok((job, wait))
     }
 }
 
@@ -121,11 +133,71 @@ fn create_prism_runner(options: &PipelineOptions) -> Box<dyn PipelineRunner> {
 inventory::submit! { RunnerRegistration { name: "prism", factory: create_prism_runner } }
 inventory::submit! { RunnerRegistration { name: "prismrunner", factory: create_prism_runner } }
 
+struct PrismJob {
+    inner: PortableJob,
+}
+
+fn map_prism_error(err: RunnerError) -> RunnerError {
+    match err {
+        RunnerError::Execution(source) => match source.downcast::<PortableRunnerError>() {
+            Ok(portable) => RunnerError::execution(PrismRunnerError::Portable(*portable)),
+            Err(other) => RunnerError::Execution(other),
+        },
+        other => other,
+    }
+}
+
+#[async_trait]
+impl JobHandle for PrismJob {
+    fn job_id(&self) -> &str {
+        self.inner.job_id()
+    }
+
+    async fn state(&self) -> Result<JobState, RunnerError> {
+        self.inner.state().await.map_err(map_prism_error)
+    }
+
+    async fn metrics(&self) -> Result<MetricResults, RunnerError> {
+        self.inner.metrics().await.map_err(map_prism_error)
+    }
+
+    async fn cancel(&self) -> Result<(), RunnerError> {
+        self.inner.cancel().await.map_err(map_prism_error)
+    }
+
+    async fn drain(&self) -> Result<(), RunnerError> {
+        self.inner.drain().await.map_err(map_prism_error)
+    }
+
+    async fn wait_until_finish(
+        &self,
+        timeout: Option<Duration>,
+    ) -> Result<PipelineResult, RunnerError> {
+        self.inner
+            .wait_until_finish(timeout)
+            .await
+            .map_err(map_prism_error)
+    }
+}
+
 #[async_trait]
 impl PipelineRunner for PrismRunner {
     async fn run(&self, pipeline: &Pipeline) -> Result<PipelineResult, RunnerError> {
-        self.run_typed(pipeline)
+        let (job, wait) = self
+            .start(pipeline, false)
             .await
+            .map_err(RunnerError::execution)?;
+        job.complete(wait)
+            .await
+            .map_err(PrismRunnerError::from)
             .map_err(RunnerError::execution)
+    }
+
+    async fn submit(&self, pipeline: &Pipeline) -> Result<Box<dyn JobHandle>, RunnerError> {
+        let (job, _) = self
+            .start(pipeline, true)
+            .await
+            .map_err(RunnerError::execution)?;
+        Ok(Box::new(PrismJob { inner: job }))
     }
 }
