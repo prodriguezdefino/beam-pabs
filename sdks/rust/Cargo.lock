@@ -148,6 +148,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "apache-beam-benchmark-bigtable"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "apache-beam-benchmark-io",
+ "clap",
+ "serde",
+ "tokio",
+]
+
+[[package]]
+name = "apache-beam-benchmark-io"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "clap",
+ "serde",
+]
+
+[[package]]
 name = "apache-beam-core"
 version = "2.79.0-SNAPSHOT"
 dependencies = [
@@ -352,6 +372,7 @@ dependencies = [
  "apache-beam-model",
  "apache-beam-test-utils",
  "arrow-ipc",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "clap",
@@ -373,6 +394,16 @@ dependencies = [
  "tonic-prost",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "apache-beam-io-gcp-expansion-service"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "apache-beam-expansion",
+ "bytes",
+ "tokio",
 ]
 
 [[package]]
@@ -495,7 +526,7 @@ dependencies = [
  "prost-types",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
  "tonic",
@@ -514,12 +545,36 @@ dependencies = [
  "async-trait",
  "inventory",
  "prost",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
  "tonic",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "apache-beam-runner-tests"
+version = "2.79.0-SNAPSHOT"
+dependencies = [
+ "apache-beam",
+ "apache-beam-expansion",
+ "apache-beam-external",
+ "apache-beam-fluent",
+ "apache-beam-harness",
+ "apache-beam-model",
+ "apache-beam-runner-prism",
+ "clap",
+ "inventory",
+ "prost",
+ "rust_decimal",
+ "serde",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-prost",
+ "tracing",
 ]
 
 [[package]]
