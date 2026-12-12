@@ -30,7 +30,8 @@ use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_stream::Stream;
-use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::transport::server::TcpIncoming;
 use tonic::{Request, Response, Status, Streaming};
 
 use beam::internals::TransformFn;
@@ -53,6 +54,8 @@ type Replies<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 
 /// The bytes the worker sent for one bundle, complete once its sink reports `is_last`.
 type OutputWaiters = Arc<Mutex<HashMap<String, (Vec<u8>, Option<oneshot::Sender<Vec<u8>>>)>>>;
+type BagKey = (String, String, Vec<u8>, Vec<u8>);
+type BagStore = Mutex<HashMap<BagKey, Vec<u8>>>;
 
 /// Runner-side state shared by the gRPC services.
 #[derive(Clone)]
@@ -63,8 +66,18 @@ struct Services {
     /// The sender of the worker's data stream, once it connects.
     data: watch::Sender<Option<mpsc::Sender<Result<Elements, Status>>>>,
     outputs: OutputWaiters,
-    /// Bag user state by user key, as Java's `InMemoryBagUserStateHandler`.
-    bags: Arc<Mutex<HashMap<Vec<u8>, Vec<u8>>>>,
+    /// Bag user state by `(transform_id, state_id, window, user_key)`.
+    bags: Arc<BagStore>,
+    /// Iterable side input payloads by `(transform_id, side_input_id)`.
+    side_inputs: Arc<HashMap<(String, String), Vec<u8>>>,
+}
+
+/// Inbound timer payload for one `(transform_id, timer_family_id)` port of a bundle.
+#[derive(Clone)]
+pub(crate) struct InboundTimers {
+    pub(crate) transform_id: String,
+    pub(crate) timer_family_id: String,
+    pub(crate) timers: Vec<u8>,
 }
 
 #[tonic::async_trait]
@@ -149,10 +162,11 @@ impl BeamFnState for Services {
     ) -> Result<Response<Self::StateStream>, Status> {
         let mut requests = request.into_inner();
         let bags = Arc::clone(&self.bags);
+        let side_inputs = Arc::clone(&self.side_inputs);
         let (tx, rx) = mpsc::channel(64);
         tokio::spawn(async move {
             while let Ok(Some(request)) = requests.message().await {
-                let response = handle_state(&bags, request);
+                let response = handle_state(&bags, &side_inputs, request);
                 if tx.send(Ok(response)).await.is_err() {
                     return;
                 }
@@ -162,10 +176,30 @@ impl BeamFnState for Services {
     }
 }
 
-/// Answers a bag user state request from memory. GET returns the whole bag in one page.
-fn handle_state(bags: &Mutex<HashMap<Vec<u8>, Vec<u8>>>, request: StateRequest) -> StateResponse {
+/// Answers bag user state and iterable side input requests from memory.
+fn handle_state(
+    bags: &BagStore,
+    side_inputs: &HashMap<(String, String), Vec<u8>>,
+    request: StateRequest,
+) -> StateResponse {
     let key = match request.state_key.and_then(|k| k.r#type) {
-        Some(state_key::Type::BagUserState(bag)) => bag.key,
+        Some(state_key::Type::IterableSideInput(si)) => {
+            let data = side_inputs
+                .get(&(si.transform_id, si.side_input_id))
+                .cloned()
+                .unwrap_or_default();
+            return StateResponse {
+                id: request.id,
+                response: Some(state_response::Response::Get(StateGetResponse {
+                    data,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            };
+        }
+        Some(state_key::Type::BagUserState(bag)) => {
+            (bag.transform_id, bag.user_state_id, bag.window, bag.key)
+        }
         other => {
             return StateResponse {
                 id: request.id,
@@ -230,8 +264,12 @@ pub(crate) struct BenchRunner {
 }
 
 impl BenchRunner {
-    /// Starts the services and a worker with `handlers`. Call from a Tokio runtime.
-    pub(crate) async fn start(handlers: HashMap<String, TransformFn>) -> Arc<Self> {
+    /// Starts the services and a worker with `handlers` and `side_inputs`. Call from a Tokio
+    /// runtime.
+    pub(crate) async fn start_with_side_inputs(
+        handlers: HashMap<String, TransformFn>,
+        side_inputs: HashMap<(String, String), Vec<u8>>,
+    ) -> Arc<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind a local port");
@@ -243,15 +281,17 @@ impl BenchRunner {
             data: watch::channel(None).0,
             outputs: Arc::default(),
             bags: Arc::default(),
+            side_inputs: Arc::new(side_inputs),
         };
         let served = services.clone();
         tokio::spawn(async move {
+            let incoming = TcpIncoming::from(listener).with_nodelay(Some(true));
             tonic::transport::Server::builder()
                 .add_service(BeamFnControlServer::new(served.clone()))
                 .add_service(BeamFnDataServer::new(served.clone()))
                 .add_service(BeamFnStateServer::new(served.clone()))
                 .add_service(BeamFnLoggingServer::new(served))
-                .serve_with_incoming(TcpListenerStream::new(listener))
+                .serve_with_incoming(incoming)
                 .await
                 .expect("benchmark runner services");
         });
@@ -330,13 +370,6 @@ impl BenchRunner {
         input: Vec<u8>,
         cache_state: bool,
     ) -> Vec<u8> {
-        let instruction_id = self.next_id("bundle");
-        let (output_tx, output_rx) = oneshot::channel();
-        self.services
-            .outputs
-            .lock()
-            .expect("outputs lock")
-            .insert(instruction_id.clone(), (Vec::new(), Some(output_tx)));
         let cache_tokens = if cache_state {
             vec![CacheToken {
                 token: b"cacheMe".to_vec(),
@@ -345,11 +378,41 @@ impl BenchRunner {
         } else {
             Vec::new()
         };
+        self.process_bundle_ext(descriptor_id, source, input, None, cache_tokens)
+            .await
+    }
+
+    /// Runs one bundle with optional inbound `timers` and explicit `cache_tokens`.
+    pub(crate) async fn process_bundle_ext(
+        &self,
+        descriptor_id: &str,
+        source: &str,
+        input: Vec<u8>,
+        timers: Option<InboundTimers>,
+        cache_tokens: Vec<CacheToken>,
+    ) -> Vec<u8> {
+        let instruction_id = self.next_id("bundle");
+        let (output_tx, output_rx) = oneshot::channel();
+        self.services
+            .outputs
+            .lock()
+            .expect("outputs lock")
+            .insert(instruction_id.clone(), (Vec::new(), Some(output_tx)));
         let request = instruction_request::Request::ProcessBundle(ProcessBundleRequest {
             process_bundle_descriptor_id: descriptor_id.to_string(),
             cache_tokens,
             ..Default::default()
         });
+        let inbound_timers = timers
+            .into_iter()
+            .map(|t| elements::Timers {
+                instruction_id: instruction_id.clone(),
+                transform_id: t.transform_id,
+                timer_family_id: t.timer_family_id,
+                timers: t.timers,
+                is_last: true,
+            })
+            .collect();
         let feed = async {
             let mut data = self.services.data.subscribe();
             let sender = data
@@ -366,7 +429,7 @@ impl BenchRunner {
                         data: input,
                         is_last: true,
                     }],
-                    timers: Vec::new(),
+                    timers: inbound_timers,
                 }))
                 .await
                 .expect("the worker reads its data stream");
