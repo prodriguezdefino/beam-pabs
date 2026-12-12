@@ -22,6 +22,8 @@ members = [
     "beam/model",
     "beam/derive",
     "beam/core",
+    "beam/test-utils",
+    "beam/harness",
 ]
 
 [workspace.package]
@@ -83,15 +85,18 @@ tonic = { version = "0.14", features = ["tls-native-roots"] }
 tonic-prost = "0.14"
 tonic-prost-build = "0.14"
 tokio = { version = "1.40", features = ["full", "test-util"] }
+tokio-stream = "0.1"
 async-trait = "0.1"
 bytes = "1.7"
 tracing = "0.1"
+tracing-subscriber = "0.3"
 thiserror = "2"
 clap = { version = "4.5", features = ["derive", "string"] }
 inventory = "0.3"
 foldhash = "0.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
+arc-swap = "1.7"
 serde-saphyr = "1"
 proc-macro2 = "1.0"
 quote = "1.0"
@@ -104,6 +109,7 @@ proptest = "1"
 beam = { package = "apache-beam", path = "beam", version = "2.79.0-SNAPSHOT" }
 beam_core = { package = "apache-beam-core", path = "beam/core", version = "2.79.0-SNAPSHOT" }
 beam_model = { package = "apache-beam-model", path = "beam/model", version = "2.79.0-SNAPSHOT" }
+beam_test_utils = { package = "apache-beam-test-utils", path = "beam/test-utils", version = "2.79.0-SNAPSHOT" }
 beam_derive = { package = "apache-beam-derive", path = "beam/derive", version = "2.79.0-SNAPSHOT" }
 
 [profile.dev]
