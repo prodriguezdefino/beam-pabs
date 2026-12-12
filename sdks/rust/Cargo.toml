@@ -26,6 +26,8 @@ members = [
     "beam/io/file",
     "beam/io/gcp",
     "beam/io/gcp/core",
+    "beam/io/arrow",
+    "beam/io/parquet",
     "beam/test-utils",
     "beam/harness",
     "beam/runners/dataflow",
@@ -96,6 +98,7 @@ tokio = { version = "1.40", features = ["full", "test-util"] }
 tokio-stream = "0.1"
 async-trait = "0.1"
 futures = "0.3"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
 bytes = "1.7"
 google-cloud-auth = "1.16.0"
 google-cloud-gax = "1.14.0"
@@ -128,6 +131,12 @@ quote = "1.0"
 syn = { version = "3", features = ["full"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
+libc = "0.2"
+arrow-array = { version = "58.4.1", default-features = false }
+arrow-buffer = { version = "58.4.1", default-features = false }
+arrow-schema = { version = "58.4.1", default-features = false }
+arrow-ipc = { version = "58.4.1", default-features = false, features = ["lz4", "zstd"] }
+parquet = { version = "58.4.1", default-features = false, features = ["arrow", "flate2-zlib-rs", "lz4", "snap", "zstd"] }
 proptest = "1"
 
 # Internal workspace crates
@@ -140,6 +149,8 @@ beam_io_file = { package = "apache-beam-io-file", path = "beam/io/file", version
 beam_gcp_core = { package = "apache-beam-gcp-core", path = "beam/io/gcp/core", version = "2.79.0-SNAPSHOT" }
 beam_io_gcp = { package = "apache-beam-io-gcp", path = "beam/io/gcp", version = "2.79.0-SNAPSHOT", default-features = false }
 beam_runner_dataflow = { package = "apache-beam-runner-dataflow", path = "beam/runners/dataflow", version = "2.79.0-SNAPSHOT" }
+beam_io_arrow = { package = "apache-beam-io-arrow", path = "beam/io/arrow", version = "2.79.0-SNAPSHOT" }
+beam_io_parquet = { package = "apache-beam-io-parquet", path = "beam/io/parquet", version = "2.79.0-SNAPSHOT" }
 beam_runner_portable = { package = "apache-beam-runner-portable", path = "beam/runners/portable", version = "2.79.0-SNAPSHOT" }
 beam_runner_prism = { package = "apache-beam-runner-prism", path = "beam/runners/prism", version = "2.79.0-SNAPSHOT" }
 beam_testing = { package = "apache-beam-testing", path = "beam/testing", version = "2.79.0-SNAPSHOT" }
