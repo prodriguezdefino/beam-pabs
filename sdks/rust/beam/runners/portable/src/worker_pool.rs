@@ -25,8 +25,8 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use beam::internals::TransformFn;
-use beam::options::HarnessOptions;
-use beam_harness::worker::Worker;
+use beam::options::{HarnessOptions, PipelineOptions};
+use beam_harness::worker::{Worker, WorkerConfig};
 use beam_model::fn_execution::beam_fn_external_worker_pool_server::{
     BeamFnExternalWorkerPool, BeamFnExternalWorkerPoolServer,
 };
@@ -114,6 +114,8 @@ fn lock(workers: &Workers) -> MutexGuard<'_, WorkerMap> {
 struct WorkerPoolService {
     workers: Workers,
     transform_handlers: Arc<HashMap<String, TransformFn>>,
+    /// The worker settings from the pipeline options.
+    config: WorkerConfig,
 }
 
 #[tonic::async_trait]
@@ -190,7 +192,10 @@ impl BeamFnExternalWorkerPool for WorkerPoolService {
             ..Default::default()
         };
 
-        let worker = Worker::new(args).with_handlers((*self.transform_handlers).clone());
+        self.config.apply_to_process();
+        let worker = Worker::new(args)
+            .with_config(&self.config)
+            .with_handlers((*self.transform_handlers).clone());
 
         tokio::spawn(async move {
             let _cleanup = cleanup;
@@ -252,9 +257,13 @@ pub struct WorkerPool {
 
 impl WorkerPool {
     /// Starts the loopback worker pool server on an ephemeral or requested port.
+    ///
+    /// Workers run in this process with the worker settings of `options`. Log levels and
+    /// element processing timeouts apply process-wide.
     pub async fn start(
         requested_port: Option<u16>,
         transform_handlers: Arc<HashMap<String, TransformFn>>,
+        options: &PipelineOptions,
     ) -> Result<Self, WorkerPoolError> {
         let port = requested_port.unwrap_or(0);
         let bind_addr = SocketAddr::from(([127, 0, 0, 1], port));
@@ -268,6 +277,7 @@ impl WorkerPool {
         let service = BeamFnExternalWorkerPoolServer::new(WorkerPoolService {
             workers: Arc::clone(&workers),
             transform_handlers,
+            config: WorkerConfig::from(options),
         });
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();

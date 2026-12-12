@@ -269,6 +269,11 @@ class RustTestTasks {
     }
   }
 
+  /** Crates whose tests start a Java expansion service from a shadow JAR built in this repo. */
+  private static final Map<String, String> TEST_EXPANSION_SERVICE_JARS = [
+    'apache-beam-external': ':sdks:java:io:google-cloud-platform:expansion-service:shadowJar',
+  ]
+
   static void register(RustSdkBuild build) {
     String rawConcurrency = build.project.findProperty('testConcurrency')?.toString()?.trim()
     int testConcurrency = 4
@@ -304,6 +309,9 @@ class RustTestTasks {
       File stamp = stampFile(build, pkg)
       stampFiles[pkg] = stamp
       build.testTasks[pkg] = registerCrateTest(build, pkg, stamp, coordinator, defaultThreads)
+    }
+    TEST_EXPANSION_SERVICE_JARS.each { String pkg, String jar ->
+      build.testTasks[pkg]?.configure { Task task -> task.dependsOn(jar) }
     }
     registerSummary(build, stampFiles, doctestTask, doctestStamp, coordinator)
     registerTest(build)

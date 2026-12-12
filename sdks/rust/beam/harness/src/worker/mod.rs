@@ -30,19 +30,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use beam::internals::TransformFn;
-use beam::options::{HarnessOptions, WorkerOptions};
+use beam::options::{DebugOptions, HarnessOptions, PipelineOptions, WorkerOptions};
 use thiserror::Error;
 use tonic::Status;
 use tonic::codegen::http::uri::InvalidUri;
 use tracing::{info, warn};
 
 use crate::bundle_processor::{
-    BATCH_PROCESSOR_IDLE_TIMEOUT, BundleProcessor, DataSampler, spawn_finalizer_sweeper,
-    spawn_idle_processor_sweeper,
+    BATCH_PROCESSOR_IDLE_TIMEOUT, BundleProcessor, DataSampler, STREAMING_PROCESSOR_IDLE_TIMEOUT,
+    set_element_processing_timeout, spawn_finalizer_sweeper, spawn_idle_processor_sweeper,
 };
 use crate::control::ControlClient;
 use crate::data::{FlushLimits, OUTBOUND_FLUSH_BYTES};
 use crate::grpc;
+use crate::logging::{LogLevels, init_logging, set_log_levels};
 use crate::memory::spawn_memory_monitor;
 use crate::provisioning::RunnerCapabilities;
 use crate::state::{StateCache, default_state_cache_bytes};
@@ -83,6 +84,51 @@ impl From<Status> for WorkerError {
     }
 }
 
+/// The worker settings that come from the pipeline options.
+#[derive(Clone, Debug, Default)]
+pub struct WorkerConfig {
+    worker_options: WorkerOptions,
+    experiments: Vec<String>,
+    streaming: bool,
+}
+
+impl From<&PipelineOptions> for WorkerConfig {
+    /// Reads the worker options, the experiments and the streaming flag. A group that does
+    /// not parse gives its defaults.
+    fn from(options: &PipelineOptions) -> Self {
+        Self {
+            worker_options: options.view_as::<WorkerOptions>().unwrap_or_default(),
+            experiments: options
+                .view_as::<DebugOptions>()
+                .map(|debug| debug.experiments)
+                .unwrap_or_default(),
+            streaming: options.streaming,
+        }
+    }
+}
+
+impl WorkerConfig {
+    /// Turns on logging and sets the log levels and the element processing timeout.
+    ///
+    /// These settings are process-wide. The first call sets them, and later calls do not
+    /// change them.
+    pub fn apply_to_process(&self) {
+        let options = &self.worker_options;
+        init_logging();
+        set_log_levels(LogLevels::resolve(
+            env::var("RUST_LOG").ok().as_deref(),
+            options.default_sdk_harness_log_level.as_deref(),
+            &options.sdk_harness_log_level_overrides,
+        ));
+        if let Some(minutes) = options
+            .element_processing_timeout_minutes
+            .filter(|&minutes| minutes > 0)
+        {
+            set_element_processing_timeout(Duration::from_secs(minutes.saturating_mul(60)));
+        }
+    }
+}
+
 /// The top-level worker harness coordinator.
 pub struct Worker {
     args: HarnessOptions,
@@ -105,13 +151,34 @@ impl Worker {
         }
     }
 
+    /// Applies the worker options, the experiments and the idle processor timeout of
+    /// `config`. Call [`WorkerConfig::apply_to_process`] for the process-wide settings.
+    pub fn with_config(self, config: &WorkerConfig) -> Self {
+        let WorkerConfig {
+            worker_options,
+            experiments,
+            streaming,
+        } = config;
+        let idle_timeout = worker_options
+            .bundle_processor_cache_timeout_secs
+            .map(Duration::from_secs)
+            .unwrap_or(if *streaming {
+                STREAMING_PROCESSOR_IDLE_TIMEOUT
+            } else {
+                BATCH_PROCESSOR_IDLE_TIMEOUT
+            });
+        self.with_worker_options(worker_options.clone())
+            .with_processor_idle_timeout(idle_timeout)
+            .with_experiments(experiments.clone())
+    }
+
     /// Sets how long an idle bundle processor stays set up for reuse.
     pub fn with_processor_idle_timeout(mut self, timeout: Duration) -> Self {
         self.processor_idle_timeout = timeout;
         self
     }
 
-    pub fn with_worker_options(mut self, worker_options: WorkerOptions) -> Self {
+    fn with_worker_options(mut self, worker_options: WorkerOptions) -> Self {
         self.worker_options = worker_options;
         self
     }
@@ -121,7 +188,7 @@ impl Worker {
         self
     }
 
-    pub fn with_experiments(mut self, experiments: Vec<String>) -> Self {
+    fn with_experiments(mut self, experiments: Vec<String>) -> Self {
         self.experiments = experiments;
         self
     }
