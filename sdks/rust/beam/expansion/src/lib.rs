@@ -32,6 +32,7 @@ use beam::internals::PipelineInternals;
 use beam::options::{HarnessOptions, OptionsSnapshot, PipelineOptions, parse_args};
 use beam::pipeline::Pipeline;
 use beam::schema::{Row, Schema};
+use beam::transforms::{DoFn, ProcessContext};
 use beam::values::PCollection;
 use beam_model::expansion::expansion_service_server::ExpansionServiceServer as GrpcServer;
 use beam_model::pipeline as proto;
@@ -44,9 +45,11 @@ pub mod config;
 mod discovery;
 mod expand;
 mod generate_sequence;
+mod managed;
 mod naming;
 mod replay;
 mod request;
+mod yaml;
 
 #[doc(hidden)]
 pub use generate_sequence::GenerateSequenceSchemaTransformProvider;
@@ -123,6 +126,17 @@ pub trait SchemaTransformProvider: Send + Sync + 'static {
     /// Expected tags for output PCollections (e.g. `["output"]`).
     fn output_tags(&self) -> Vec<String> {
         vec!["output".to_string()]
+    }
+
+    /// Other transform identifiers, such as Java SchemaTransform URNs, that this provider
+    /// serves for `beam:transform:managed:v1` requests. Other requests do not use them.
+    fn managed_identifiers(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Key renames for the YAML config of a Managed request, as `(managed key, config key)`.
+    fn managed_key_aliases(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
     }
 
     /// Expands the transform into the given pipeline using the validated configuration row.
@@ -308,6 +322,39 @@ struct ServiceArgs {
     docker_image: Option<String>,
 }
 
+/// Fails the bundle on the first rejected row, so its output has no elements.
+///
+/// Providers attach this to a write's failure output when the caller did not configure
+/// `error_handling`.
+#[derive(Clone)]
+pub struct FailOnErrorFn {
+    prefix: &'static str,
+}
+
+impl FailOnErrorFn {
+    /// Creates a function whose error message starts with `prefix`.
+    pub fn new(prefix: &'static str) -> Self {
+        Self { prefix }
+    }
+}
+
+impl DoFn for FailOnErrorFn {
+    type In = Row;
+    type Out = i32;
+
+    fn process_element(&mut self, row: Row, _ctx: &mut ProcessContext<'_, i32>) -> beam::Result {
+        let reason = row
+            .get_string("error_message")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        Err(beam::Error::msg(format!(
+            "{}, and the write has no error_handling output: {reason}",
+            self.prefix
+        )))
+    }
+}
+
 /// Runs the expansion service, or the SDK worker when the boot program passes `--worker`.
 ///
 /// A binary calls it from `main` and serves every provider that it links.
@@ -340,6 +387,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Server::builder()
+        .tcp_nodelay(true)
         .add_service(service.into_grpc_service())
         .serve(addr)
         .await?;
