@@ -111,37 +111,6 @@ pub fn thread_cpu_time() -> std::time::Duration {
     std::time::Duration::ZERO
 }
 
-/// Reads and concatenates all output shards that match `prefix`, in shard order (for
-/// example `output.txt` matches `output-00000-of-00002.txt`, ...).
-///
-/// # Panics
-///
-/// Panics if the output directory does not exist, if any shard cannot be read, or if no
-/// matching output shards exist.
-pub fn read_shards(prefix: impl AsRef<std::path::Path>) -> String {
-    let prefix = prefix.as_ref();
-    let dir = prefix.parent().expect("output has a parent directory");
-    let file = prefix
-        .file_name()
-        .expect("output has a file name")
-        .to_string_lossy();
-    let (stem, ext) = file.rsplit_once('.').unwrap_or((&file, ""));
-    let mut shards: Vec<_> = std::fs::read_dir(dir)
-        .expect("output directory must exist")
-        .map(|e| e.expect("dir entry").path())
-        .filter(|p| {
-            let name = p.file_name().unwrap_or_default().to_string_lossy();
-            name.starts_with(&format!("{stem}-")) && name.ends_with(&format!(".{ext}"))
-        })
-        .collect();
-    shards.sort();
-    assert!(!shards.is_empty(), "no output shards for {prefix:?}");
-    shards
-        .iter()
-        .map(|p| std::fs::read_to_string(p).expect("read shard"))
-        .collect()
-}
-
 /// Thread-safe in-memory file system for tests.
 ///
 /// Files are keyed by the exact path string, including any scheme prefix.
