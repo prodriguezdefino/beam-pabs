@@ -28,6 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use beam::internals::process_wide_container;
+use beam::runtime::memory_limit;
 use tracing::warn;
 
 use crate::bundle_processor::BundleProcessor;
@@ -38,8 +39,6 @@ pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(10);
 pub const WARNING_PERCENT: u64 = 90;
 /// The shortest time between two warnings.
 const WARNING_INTERVAL: Duration = Duration::from_secs(60);
-/// A cgroup v1 limit at or above this value means no limit.
-const NO_LIMIT_BYTES: u64 = 1 << 60;
 
 /// Metric namespace of the memory gauges that the worker reports with its harness metrics.
 pub const MEMORY_METRIC_NAMESPACE: &str = "beam:worker:memory";
@@ -91,7 +90,7 @@ pub fn current() -> MemoryReading {
 /// Reads the resident size and the limit, and records them as the last sample.
 fn sample() -> MemoryReading {
     let rss = read_rss();
-    let limit = read_limit();
+    let limit = memory_limit();
     RSS.store(rss.unwrap_or(0), Ordering::Relaxed);
     LIMIT.store(limit.unwrap_or(0), Ordering::Relaxed);
     let peak = rss.map(|rss| PEAK.fetch_max(rss, Ordering::Relaxed).max(rss));
@@ -112,49 +111,11 @@ pub fn parse_status_rss(status: &str) -> Option<u64> {
         .map(|kib| kib * 1024)
 }
 
-/// A cgroup memory limit from the content of `memory.max` (v2) or `memory.limit_in_bytes`
-/// (v1). `max` and the v1 value for no limit give `None`.
-pub fn parse_cgroup_limit(content: &str) -> Option<u64> {
-    content
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .filter(|&bytes| bytes > 0 && bytes < NO_LIMIT_BYTES)
-}
-
-/// Parses `MemTotal` in bytes from `/proc/meminfo` content.
-pub fn parse_meminfo_total(content: &str) -> Option<u64> {
-    content
-        .lines()
-        .find_map(|line| line.strip_prefix("MemTotal:"))
-        .and_then(|rest| rest.trim().strip_suffix("kB"))
-        .and_then(|kib| kib.trim().parse::<u64>().ok())
-        .filter(|&kib| kib > 0)
-        .and_then(|kib| kib.checked_mul(1024))
-}
-
 fn read_rss() -> Option<u64> {
     std::fs::read_to_string("/proc/self/status")
         .ok()
         .as_deref()
         .and_then(parse_status_rss)
-}
-
-fn read_limit() -> Option<u64> {
-    [
-        "/sys/fs/cgroup/memory.max",
-        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
-    ]
-    .iter()
-    .find_map(|path| std::fs::read_to_string(path).ok())
-    .as_deref()
-    .and_then(parse_cgroup_limit)
-    .or_else(|| {
-        std::fs::read_to_string("/proc/meminfo")
-            .ok()
-            .as_deref()
-            .and_then(parse_meminfo_total)
-    })
 }
 
 /// Starts the monitor. It stops at the first sample after `bundles` is dropped.

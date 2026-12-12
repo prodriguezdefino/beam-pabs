@@ -17,8 +17,13 @@
  * under the License.
  */
 
-#[path = "../common/mod.rs"]
+#[path = "../common/bundle.rs"]
 mod common;
 
+mod data_plane_test;
+mod inbound_bytes;
+mod inbound_limit;
+mod multi_endpoint_test;
+mod named_stream_test;
 mod outbound_flush_test;
 mod outbound_test;

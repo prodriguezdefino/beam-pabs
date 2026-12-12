@@ -19,9 +19,8 @@
 
 //! The memory monitor: reading the resident size and the cgroup limit, and the threshold.
 
-use beam_harness::memory::{
-    MemoryReading, mib, parse_cgroup_limit, parse_meminfo_total, parse_status_rss,
-};
+use beam::runtime::{parse_cgroup_memory_limit, parse_meminfo_total};
+use beam_harness::memory::{MemoryReading, mib, parse_status_rss};
 
 #[test]
 fn the_resident_size_comes_from_the_vmrss_line() {
@@ -33,10 +32,10 @@ fn the_resident_size_comes_from_the_vmrss_line() {
 
 #[test]
 fn a_cgroup_limit_is_bytes_and_max_or_the_v1_sentinel_mean_no_limit() {
-    assert_eq!(parse_cgroup_limit("4294967296\n"), Some(4 << 30));
-    assert_eq!(parse_cgroup_limit("max\n"), None);
-    assert_eq!(parse_cgroup_limit("9223372036854771712\n"), None);
-    assert_eq!(parse_cgroup_limit("0"), None);
+    assert_eq!(parse_cgroup_memory_limit("4294967296\n"), Some(4 << 30));
+    assert_eq!(parse_cgroup_memory_limit("max\n"), None);
+    assert_eq!(parse_cgroup_memory_limit("9223372036854771712\n"), None);
+    assert_eq!(parse_cgroup_memory_limit("0"), None);
 }
 
 #[test]

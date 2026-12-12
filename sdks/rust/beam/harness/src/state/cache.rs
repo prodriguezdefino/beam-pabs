@@ -28,6 +28,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use beam::internals::StateBag;
+use beam::runtime::memory_limit;
 use beam_model::fn_execution::ProcessBundleRequest;
 use beam_model::fn_execution::process_bundle_request::cache_token;
 use bytes::Bytes;
@@ -48,7 +49,7 @@ const DEFAULT_STATE_CACHE_PERCENT: u64 = 20;
 /// Default maximum size of the [`StateCache`], in bytes: 20% of the container memory limit,
 /// or [`DEFAULT_STATE_CACHE_BYTES`] when no limit is known.
 pub fn default_state_cache_bytes() -> usize {
-    default_state_cache_bytes_for(None)
+    default_state_cache_bytes_for(memory_limit())
 }
 
 /// Computes the default [`StateCache`] size from an optional container memory limit.

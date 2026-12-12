@@ -30,6 +30,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tracing::warn;
 
+use beam::runtime::block_on_io;
 use beam_model::fn_execution::{
     Elements, elements::Data as ElementData, elements::Timers as ElementTimers,
 };
@@ -595,39 +596,10 @@ impl Outbound {
         }
     }
 
-    /// Blocks the element path until every pending message is queued. The writer runs on a
-    /// bundle thread, outside the async tasks, so it can block.
+    /// Blocks the element path on [`Self::drain`]. The writer runs on a bundle thread,
+    /// outside the async tasks, so it can block.
     fn block_on_pending(&mut self) -> Result<(), DataError> {
-        let Self {
-            senders, pending, ..
-        } = self;
-        match pending {
-            Pending::One(queue) if queue.is_empty() => Ok(()),
-            Pending::One(queue) => {
-                let sender = senders.get(0).ok_or(DataError::ChannelClosed)?;
-                queue.drain(..).try_for_each(|elements| {
-                    sender
-                        .blocking_send(elements)
-                        .map_err(|_| DataError::ChannelClosed)
-                })
-            }
-            Pending::Many(queues) => {
-                queues
-                    .iter_mut()
-                    .enumerate()
-                    .try_for_each(|(sender_idx, queue)| {
-                        if queue.is_empty() {
-                            return Ok(());
-                        }
-                        let sender = senders.get(sender_idx).ok_or(DataError::ChannelClosed)?;
-                        queue.drain(..).try_for_each(|elements| {
-                            sender
-                                .blocking_send(elements)
-                                .map_err(|_| DataError::ChannelClosed)
-                        })
-                    })
-            }
-        }
+        block_on_io(self.drain())?
     }
 }
 
