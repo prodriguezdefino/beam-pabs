@@ -30,16 +30,19 @@ pub(crate) mod run_inference;
 #[cfg(feature = "remote")]
 pub mod remote;
 
+#[cfg(any(feature = "candle", feature = "onnx"))]
+pub(crate) mod artifact;
+
+#[cfg(feature = "candle")]
+pub mod candle;
+
+#[cfg(feature = "onnx")]
+pub mod onnx;
+
 pub use cache::WorkerModelCache;
 pub use handler::{BatchBounds, FnModelHandler, InferenceArgs, KeyedModelHandler, ModelHandler};
 pub use prediction::{PredictionResult, PredictionResultCoder};
 pub use run_inference::{RunInference, RunInferenceWithFailures};
-
-#[cfg(feature = "remote")]
-pub use remote::{
-    GeminiAdapter, LLMResponse, PromptRequest, RemoteAuth, RemoteConfig, RemoteEndpointAdapter,
-    RemoteInferenceError, RemoteModelHandler, ResolvedAuth,
-};
 
 /// Metric namespace of the ML crate.
 #[doc(hidden)]
