@@ -19,8 +19,10 @@
 
 //! Pipeline values and side-input windowing helpers.
 
+mod pcollection;
 mod view;
 
+pub use pcollection::IsBounded;
 pub use view::{
     SideInputWindowing, URN_WINDOW_MAPPING_GLOBAL, URN_WINDOW_MAPPING_IDENTITY,
     URN_WINDOW_MAPPING_WINDOW_FN,
