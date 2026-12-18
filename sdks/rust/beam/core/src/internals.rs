@@ -39,5 +39,8 @@ pub use crate::metrics::system::{
     data_channel_read_index, element_count, finish_bundle_msecs, process_bundle_msecs,
     sampled_byte_size, start_bundle_msecs, total_msecs, work_completed, work_remaining,
 };
+pub use crate::pipeline::graph::PipelineInner;
+#[doc(hidden)]
+pub use crate::pipeline::graph::collect_input_components;
 #[doc(hidden)]
 pub use crate::schema::logical::minimal_twos_complement;
