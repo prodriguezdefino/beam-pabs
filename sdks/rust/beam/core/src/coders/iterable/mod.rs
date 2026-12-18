@@ -249,8 +249,9 @@ impl<T: DefaultCoder> DefaultCoder for BeamIterable<T> {
         decode_cx: &DecodeContext<'_>,
     ) -> Result<Self, CoderError> {
         // The elements are nested in each context.
+        let elem_cx = decode_cx.nested();
         let (prefix, token) = read_iterable_prefix(input, |i| {
-            T::decode_in_context(i, Context::Nested, decode_cx)
+            T::decode_in_context(i, Context::Nested, &elem_cx)
         })?;
         let Some(token) = token else {
             return Ok(Self::from_vec(prefix));
@@ -259,17 +260,20 @@ impl<T: DefaultCoder> DefaultCoder for BeamIterable<T> {
         // `Arc` clone and runs only when a continuation token arrives.
         let schema = decode_cx.schema.cloned();
         let field_map = decode_cx.field_map.cloned();
+        let row_plan = decode_cx.row_plan.cloned();
         let suffix_state_reader = decode_cx.state_reader.cloned();
         open_beam_iterable_suffix(
             prefix,
             token,
             move |i| {
-                let cx = DecodeContext {
+                let elem_cx = DecodeContext {
                     schema: schema.as_ref(),
                     field_map: field_map.as_ref(),
+                    row_plan: row_plan.as_ref(),
                     state_reader: suffix_state_reader.as_ref(),
+                    whole_element: false,
                 };
-                T::decode_in_context(i, Context::Nested, &cx)
+                T::decode_in_context(i, Context::Nested, &elem_cx)
             },
             decode_cx.state_reader.map(|r| r.as_ref()),
         )
