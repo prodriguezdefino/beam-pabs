@@ -19,4 +19,5 @@
 
 //! DoFn/ParDo timer specifications and execution helpers.
 
+pub(crate) mod side_input;
 pub(crate) mod timer;
