@@ -17,13 +17,15 @@
  * under the License.
  */
 
-//! Window functions and triggers.
+//! Window functions, windowing strategies, and triggers.
 
 pub(crate) mod error;
+pub mod strategy;
 pub mod trigger;
 pub mod window_fn;
 
-pub use crate::coders::{GlobalWindow, IntervalWindow};
+pub use crate::coders::windowed::{GlobalWindow, IntervalWindow};
 pub use error::*;
+pub use strategy::*;
 pub use trigger::*;
 pub use window_fn::*;

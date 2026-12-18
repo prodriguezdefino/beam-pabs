@@ -24,10 +24,10 @@ use std::time::Duration;
 
 use beam_core::Instant;
 use beam_core::coders::{
-    BytesCoder, Coder, CoderError, Context, GlobalWindow, GlobalWindowCoder, IntervalWindow,
-    IntervalWindowCoder, PaneInfo, ParamWindowedValueCoder, Timing, VarIntCoder, WindowedValue,
-    WindowedValueCoder,
+    BytesCoder, Coder, CoderError, Context, GlobalWindowCoder, IntervalWindowCoder, PaneInfo,
+    ParamWindowedValueCoder, Timing, VarIntCoder, WindowedValue, WindowedValueCoder,
 };
+use beam_core::windowing::{GlobalWindow, IntervalWindow};
 
 // ---------------------------------------------------------------------------
 // IntervalWindow

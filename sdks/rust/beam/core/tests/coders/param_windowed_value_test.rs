@@ -30,13 +30,14 @@ use std::sync::Arc;
 
 use beam_core::Instant;
 use beam_core::coders::{
-    CausedByDrain, Coder, CoderError, Context, ElementMetadata, GlobalWindow, GlobalWindowCoder,
-    IntervalWindow, IntervalWindowCoder, PaneInfo, ParamWindowedValueCoder, StringUtf8Coder,
-    Timing, URN_BYTES, URN_GLOBAL_WINDOW, URN_KV, URN_LENGTH_PREFIX, URN_PARAM_WINDOWED_VALUE,
-    URN_ROW, URN_STRING_UTF8, URN_VARINT, ValueKind, VarIntCoder, WindowedValue,
-    extract_kv_key_bytes, extract_row_schema, skip_coder_value,
+    CausedByDrain, Coder, CoderError, Context, ElementMetadata, GlobalWindowCoder,
+    IntervalWindowCoder, PaneInfo, ParamWindowedValueCoder, StringUtf8Coder, Timing, URN_BYTES,
+    URN_GLOBAL_WINDOW, URN_KV, URN_LENGTH_PREFIX, URN_PARAM_WINDOWED_VALUE, URN_ROW,
+    URN_STRING_UTF8, URN_VARINT, ValueKind, VarIntCoder, WindowedValue, extract_kv_key_bytes,
+    extract_row_schema, skip_coder_value,
 };
 use beam_core::schema::{Field, FieldType, Schema};
+use beam_core::windowing::{GlobalWindow, IntervalWindow};
 use beam_model::pipeline::{Coder as ProtoCoder, FunctionSpec};
 
 /// Byte appended after an encoded value so tests can prove a skip stopped there.
