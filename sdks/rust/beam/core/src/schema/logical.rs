@@ -266,7 +266,7 @@ impl BeamField for NaiveDate {
 /// Returns the shortest suffix of the big-endian two's-complement bytes `full` that keeps
 /// the value. Redundant leading sign bytes are removed, while one sign byte always stays so
 /// the sign survives the round trip.
-pub(crate) fn minimal_twos_complement(full: &[u8]) -> &[u8] {
+pub fn minimal_twos_complement(full: &[u8]) -> &[u8] {
     let redundant = |index: usize| {
         let byte = full[index];
         let next_is_negative = full[index + 1] & 0x80 != 0;
