@@ -88,6 +88,17 @@ impl ElementMetadata {
 
     /// Writes a length-prefixed proto, omitting default `drain` and `value_kind` fields.
     pub fn encode(&self, writer: &mut impl Write) -> Result<(), CoderError> {
+        let mut out = Ok(());
+        self.encode_into(|chunk| {
+            if out.is_ok() {
+                out = writer.write_all(chunk);
+            }
+        });
+        out.map_err(Into::into)
+    }
+
+    /// Writes a length-prefixed proto into an infallible byte sink.
+    pub(crate) fn encode_into(&self, mut put: impl FnMut(&[u8])) {
         let drain = match self.drain {
             DrainMode::Normal => None,
             DrainMode::Draining => Some(drain_mode::Enum::Draining as i32),
@@ -112,11 +123,10 @@ impl ElementMetadata {
             if len < buf.len() {
                 buf[0] = len as u8;
                 let mut body = &mut buf[1..=len];
-                proto.encode(&mut body).map_err(|e| {
-                    CoderError::Format(format!("failed to encode element metadata: {e}"))
-                })?;
-                writer.write_all(&buf[..=len])?;
-                return Ok(());
+                if proto.encode(&mut body).is_ok() {
+                    put(&buf[..=len]);
+                    return;
+                }
             }
         }
         // Traced metadata carries owned W3C trace strings for protobuf serialization.
@@ -128,15 +138,10 @@ impl ElementMetadata {
         }
         .encode_to_vec();
 
-        let wire_len = i64::try_from(bytes.len()).map_err(|_| {
-            CoderError::Format(format!(
-                "element metadata length {} exceeds i64",
-                bytes.len()
-            ))
-        })?;
-        VarIntCoder::encode_varint(wire_len, writer)?;
-        writer.write_all(&bytes)?;
-        Ok(())
+        let mut buf = [0u8; 10];
+        let len = VarIntCoder::encode_varint_bytes(bytes.len() as i64, &mut buf);
+        put(&buf[..len]);
+        put(&bytes);
     }
 
     /// Reads a length-prefixed metadata proto.

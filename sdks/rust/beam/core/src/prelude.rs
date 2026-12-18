@@ -35,6 +35,7 @@ pub use crate::error::{Error, Result};
 pub use crate::metrics::{Counter, Distribution, Gauge, Metrics};
 pub use crate::options::{PipelineOptionGroup, PipelineOptions};
 pub use crate::pipeline::Pipeline;
+pub use crate::runners::{JobState, PipelineResult};
 #[cfg(feature = "derive")]
 pub use crate::schema::BeamEnum;
 pub use crate::schema::{BeamRow, Row, Schema};

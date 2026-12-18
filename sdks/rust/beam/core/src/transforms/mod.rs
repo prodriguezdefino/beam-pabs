@@ -29,6 +29,7 @@ use crate::pipeline::ResourceHints;
 use crate::values::{PInput, POutput};
 
 pub mod display_data;
+pub(crate) mod dofn;
 mod impulse;
 
 pub use impulse::Impulse;

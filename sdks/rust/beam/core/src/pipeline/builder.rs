@@ -36,6 +36,7 @@ use super::resources::ResourceHints;
 use super::{ExpansionMode, Pipeline};
 use crate::coders::{CoderRegistry, URN_BYTES, URN_ROW};
 use crate::options::PipelineOptions;
+use crate::runners::{self, PipelineResult, PipelineRunner, RunnerError};
 use crate::schema::Schema;
 use crate::transforms::display_data::DisplayDataBuilder;
 use crate::transforms::{PTransform, TryPTransform};
@@ -413,6 +414,20 @@ impl Pipeline {
         names
     }
 
+    /// Logs the transforms that use the rebuild path, if any.
+    pub(crate) fn log_rebuild_path(&self) {
+        let names = self.rebuild_path_transforms();
+        if !names.is_empty() {
+            tracing::info!(
+                transforms = %names.join(", "),
+                "{} transforms use the rebuild path: the worker builds the pipeline again to \
+                 find their code. Closures always do; for a named function type, derive \
+                 Register or use beam::register!",
+                names.len()
+            );
+        }
+    }
+
     /// Applies the root transform `transform`, such as a source, under the name `name`.
     pub fn apply<Tform>(&self, name: impl Into<String>, transform: Tform) -> Tform::Output
     where
@@ -501,6 +516,22 @@ impl Pipeline {
                 resource_hints: HashMap::new(),
                 dependencies: Vec::new(),
             })
+    }
+
+    /// Validates and runs the pipeline with the runner that its options select (default Prism).
+    pub async fn run(&self) -> Result<PipelineResult, RunnerError> {
+        let options = self.options();
+        runners::run(self, &options).await
+    }
+
+    /// Executes the pipeline with an explicitly constructed runner.
+    pub async fn run_with_runner<R: PipelineRunner + ?Sized>(
+        &self,
+        runner: &R,
+    ) -> Result<PipelineResult, RunnerError> {
+        self.validate()?;
+        self.log_rebuild_path();
+        runner.run(self).await
     }
 
     /// Registers a standard Beam Row coder (`beam:coder:row:v1`) that carries `schema`.
