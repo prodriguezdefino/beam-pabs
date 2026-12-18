@@ -24,17 +24,33 @@
 //! payload. These tests check payload parsing, payload retention, boundary validation, and wire
 //! encoding.
 
+use std::collections::HashMap;
 use std::io::ErrorKind;
+use std::sync::Arc;
 
 use beam_core::Instant;
 use beam_core::coders::{
     CausedByDrain, Coder, CoderError, Context, ElementMetadata, GlobalWindow, GlobalWindowCoder,
-    IntervalWindow, IntervalWindowCoder, PaneInfo, ParamWindowedValueCoder, Timing, ValueKind,
-    VarIntCoder, WindowedValue,
+    IntervalWindow, IntervalWindowCoder, PaneInfo, ParamWindowedValueCoder, StringUtf8Coder,
+    Timing, URN_BYTES, URN_GLOBAL_WINDOW, URN_KV, URN_LENGTH_PREFIX, URN_PARAM_WINDOWED_VALUE,
+    URN_ROW, URN_STRING_UTF8, URN_VARINT, ValueKind, VarIntCoder, WindowedValue,
+    extract_kv_key_bytes, extract_row_schema, skip_coder_value,
 };
+use beam_core::schema::{Field, FieldType, Schema};
+use beam_model::pipeline::{Coder as ProtoCoder, FunctionSpec};
 
-/// Byte appended after an encoded value so tests can prove a read stopped there.
+/// Byte appended after an encoded value so tests can prove a skip stopped there.
 const SENTINEL: u8 = 0xAB;
+
+fn coder(urn: &str, components: &[&str], payload: Vec<u8>) -> ProtoCoder {
+    ProtoCoder {
+        spec: Some(FunctionSpec {
+            urn: urn.to_string(),
+            payload,
+        }),
+        component_coder_ids: components.iter().map(|s| s.to_string()).collect(),
+    }
+}
 
 /// The interval window `[10ms, 20ms)`.
 fn window_10_to_20() -> IntervalWindow {
@@ -368,5 +384,127 @@ fn interval_param_coder_restores_interval_windows_and_pane() {
     assert_eq!(
         coder.decode(&mut &[0x02][..], Context::Nested).unwrap(),
         WindowedValue::new(2, 1_000, windows, pane)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Harness coder walking
+//
+// The skip assertions check the exact cursor position with a trailing sentinel. An over-skip
+// or under-skip does not raise an error: it mis-keys user state and timers silently.
+// ---------------------------------------------------------------------------
+
+/// A coder table wiring `param_windowed_value(kv(string, varint), global_window)`.
+fn kv_param_windowed_coders() -> HashMap<String, ProtoCoder> {
+    HashMap::from([
+        (
+            "pwv".to_string(),
+            coder(URN_PARAM_WINDOWED_VALUE, &["kv", "gwindow"], Vec::new()),
+        ),
+        ("kv".to_string(), coder(URN_KV, &["key", "val"], Vec::new())),
+        ("key".to_string(), coder(URN_STRING_UTF8, &[], Vec::new())),
+        ("val".to_string(), coder(URN_VARINT, &[], Vec::new())),
+        (
+            "gwindow".to_string(),
+            coder(URN_GLOBAL_WINDOW, &[], Vec::new()),
+        ),
+    ])
+}
+
+#[test]
+fn skip_consumes_the_element_and_no_header() {
+    let coders = kv_param_windowed_coders();
+
+    let mut data = Vec::new();
+    StringUtf8Coder
+        .encode(&"key".to_string(), &mut data, Context::Nested)
+        .unwrap();
+    VarIntCoder::encode_varint(42, &mut data).unwrap();
+    let element_len = data.len();
+    data.push(SENTINEL);
+
+    let mut cursor = &data[..];
+    skip_coder_value(&mut cursor, "pwv", &coders, false).expect("skip should succeed");
+
+    assert_eq!(
+        data.len() - cursor.len(),
+        element_len,
+        "skip must stop exactly at the sentinel"
+    );
+}
+
+#[test]
+fn skip_handles_a_length_prefixed_element() {
+    // A runner that cannot interpret the element coder wraps it in a length prefix. Nothing
+    // separates the two, so the wrapper is directly under the param_windowed_value coder.
+    let coders = HashMap::from([
+        (
+            "pwv".to_string(),
+            coder(URN_PARAM_WINDOWED_VALUE, &["lp", "gwindow"], Vec::new()),
+        ),
+        (
+            "lp".to_string(),
+            coder(URN_LENGTH_PREFIX, &["bytes"], Vec::new()),
+        ),
+        ("bytes".to_string(), coder(URN_BYTES, &[], Vec::new())),
+        (
+            "gwindow".to_string(),
+            coder(URN_GLOBAL_WINDOW, &[], Vec::new()),
+        ),
+    ]);
+
+    let data = [0x03, b'a', b'b', b'c', SENTINEL];
+    let mut cursor = &data[..];
+    skip_coder_value(&mut cursor, "pwv", &coders, false).expect("skip should succeed");
+
+    assert_eq!(
+        (data.len() - cursor.len()) as u64,
+        4,
+        "skip must stop at the sentinel"
+    );
+}
+
+#[test]
+fn extract_kv_key_bytes_sees_through_the_wrapper() {
+    let coders = kv_param_windowed_coders();
+
+    let mut expected_key = Vec::new();
+    StringUtf8Coder
+        .encode(&"key".to_string(), &mut expected_key, Context::Nested)
+        .unwrap();
+
+    let mut data = expected_key.clone();
+    VarIntCoder::encode_varint(42, &mut data).unwrap();
+
+    assert_eq!(
+        extract_kv_key_bytes(&data, "pwv", &coders),
+        Some(expected_key)
+    );
+}
+
+#[test]
+fn extract_row_schema_sees_through_the_wrapper() {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", FieldType::int64()),
+        Field::new("name", FieldType::string()),
+    ]));
+    let coders = HashMap::from([
+        (
+            "pwv".to_string(),
+            coder(URN_PARAM_WINDOWED_VALUE, &["row", "gwindow"], Vec::new()),
+        ),
+        (
+            "row".to_string(),
+            coder(URN_ROW, &[], schema.to_proto_bytes()),
+        ),
+        (
+            "gwindow".to_string(),
+            coder(URN_GLOBAL_WINDOW, &[], Vec::new()),
+        ),
+    ]);
+
+    assert_eq!(
+        extract_row_schema("pwv", &coders).as_deref(),
+        Some(schema.as_ref())
     );
 }
