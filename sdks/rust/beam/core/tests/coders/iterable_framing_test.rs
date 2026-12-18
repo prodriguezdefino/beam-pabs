@@ -263,7 +263,7 @@ fn decode_state_backed_iterable_streaming() {
 
     let iter = beam_iter.into_iter();
     assert_eq!(iter.size_hint(), (2, None));
-    let collected: Vec<i64> = iter.collect::<Result<_, _>>().unwrap();
+    let collected: Vec<i64> = iter.collect::<beam_core::Result<_>>().unwrap();
     assert_eq!(collected, vec![10, 20, 30, 40, 50]);
 }
 
@@ -292,19 +292,22 @@ fn beam_iterable_in_memory_constructors_and_iteration() {
     assert!(iter.is_in_memory());
     assert!(format!("{iter:?}").contains("BeamIterable"));
 
-    let mut it = BeamIterable::from_vec(vec![1, 2, 3]).into_iter();
+    let mut try_it = BeamIterable::from_vec(vec![1, 2, 3]).try_into_iter();
+    assert!(format!("{try_it:?}").contains("BeamIterableTryIntoIter"));
+    assert_eq!(try_it.size_hint(), (3, Some(3)));
+    assert_eq!(try_it.next().unwrap().unwrap(), 1);
+    assert_eq!(try_it.size_hint(), (2, Some(2)));
+    assert_eq!(try_it.next().unwrap().unwrap(), 2);
+    assert_eq!(try_it.next().unwrap().unwrap(), 3);
+    assert_eq!(try_it.size_hint(), (0, Some(0)));
+    assert!(try_it.next().is_none());
+
+    let it = BeamIterable::from_vec(vec![1, 2, 3]).into_iter();
     assert!(format!("{it:?}").contains("BeamIterableIntoIter"));
-    assert_eq!(it.size_hint(), (3, Some(3)));
-    assert_eq!(it.next().unwrap().unwrap(), 1);
-    assert_eq!(it.size_hint(), (2, Some(2)));
-    assert_eq!(it.next().unwrap().unwrap(), 2);
-    assert_eq!(it.next().unwrap().unwrap(), 3);
-    assert_eq!(it.size_hint(), (0, Some(0)));
-    assert!(it.next().is_none());
 
     let collected: Vec<i32> = BeamIterable::from_vec(vec![1, 2, 3])
         .into_iter()
-        .collect::<Result<_, _>>()
+        .collect::<beam_core::Result<_>>()
         .unwrap();
     assert_eq!(collected, vec![1, 2, 3]);
     assert_eq!(iter.into_vec().unwrap(), vec![1, 2, 3]);
