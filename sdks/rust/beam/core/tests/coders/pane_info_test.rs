@@ -28,12 +28,16 @@ use std::io::ErrorKind;
 
 use beam_core::Instant;
 use beam_core::coders::{
-    Coder, Context, DrainMode, ElementMetadata, IntervalWindow, IntervalWindowCoder, PaneInfo,
-    StringUtf8Coder, Timing, URN_WINDOWED_VALUE, ValueKind, VarIntCoder, WindowedValue,
-    WindowedValueCoder,
+    Coder, Context, DrainMode, ElementMetadata, GlobalWindow, IntervalWindow, IntervalWindowCoder,
+    PaneInfo, StringUtf8Coder, Timing, URN_BYTES, URN_GLOBAL_WINDOW, URN_WINDOWED_VALUE, ValueKind,
+    VarIntCoder, WindowedValue, WindowedValueCoder, skip_coder_value, skip_pane_info,
 };
+use beam_model::pipeline::{Coder as ProtoCoder, FunctionSpec};
 
 use super::common::varints;
+
+/// Byte appended after an encoding so tests can prove a read stopped there.
+const SENTINEL: u8 = 0xAB;
 
 fn encoded(pane: PaneInfo, element_metadata: bool) -> Vec<u8> {
     let mut buf = Vec::new();
@@ -369,4 +373,72 @@ fn default_metadata_writes_no_flag_and_no_blob() {
     assert_eq!(buf[12], 0x0F, "no metadata bit may be set");
     assert_eq!(buf.len(), 8 + 4 + 1 + 3, "no metadata blob may be written");
     assert_eq!(decode_nested(&coder, &buf), value);
+}
+
+#[test]
+fn skip_pane_info_consumes_the_metadata_blob() {
+    // The harness treats the header as opaque, so only this skip keeps the element bytes
+    // aligned. An under-skip does not raise an error: it decodes garbage.
+    let pane = PaneInfo::new(false, false, Timing::Late, Some(5), Some(3));
+    let mut bytes = encoded(pane, true);
+    bytes.push(4); // metadata blob length
+    bytes.extend_from_slice(&[1, 2, 3, 4]);
+    let end = bytes.len();
+    bytes.push(SENTINEL);
+
+    let mut cursor = &bytes[..];
+    skip_pane_info(&mut cursor).expect("skip should succeed");
+
+    assert_eq!(
+        bytes.len() - cursor.len(),
+        end,
+        "skip must stop exactly at the sentinel"
+    );
+}
+
+#[test]
+fn skip_coder_value_handles_a_windowed_value_with_metadata() {
+    let leaf = |urn: &str| ProtoCoder {
+        spec: Some(FunctionSpec {
+            urn: urn.to_string(),
+            payload: Vec::new(),
+        }),
+        component_coder_ids: Vec::new(),
+    };
+    let coders = std::collections::HashMap::from([
+        (
+            "wv".to_string(),
+            ProtoCoder {
+                spec: Some(FunctionSpec {
+                    urn: URN_WINDOWED_VALUE.to_string(),
+                    payload: Vec::new(),
+                }),
+                component_coder_ids: vec!["bytes".to_string(), "win".to_string()],
+            },
+        ),
+        ("bytes".to_string(), leaf(URN_BYTES)),
+        ("win".to_string(), leaf(URN_GLOBAL_WINDOW)),
+    ]);
+
+    let coder = WindowedValueCoder::new(StringUtf8Coder).with_element_metadata();
+    let mut bytes = Vec::new();
+    coder
+        .encode(
+            &WindowedValue::<String, GlobalWindow>::global("abc".to_string(), 5).with_metadata(
+                ElementMetadata {
+                    value_kind: ValueKind::Delete,
+                    ..Default::default()
+                },
+            ),
+            &mut bytes,
+            Context::Nested,
+        )
+        .unwrap();
+    let end = bytes.len();
+    bytes.push(SENTINEL);
+
+    let mut cursor = &bytes[..];
+    skip_coder_value(&mut cursor, "wv", &coders, true).expect("skip should succeed");
+
+    assert_eq!(bytes.len() - cursor.len(), end);
 }

@@ -25,7 +25,9 @@ mod iterable;
 mod metadata;
 mod pane;
 mod standard;
+mod timer;
 mod traits;
+mod traversal;
 mod windowed;
 
 pub use composite::*;
@@ -33,7 +35,9 @@ pub use iterable::*;
 pub use metadata::*;
 pub use pane::*;
 pub use standard::*;
+pub use timer::*;
 pub use traits::*;
+pub use traversal::*;
 pub use windowed::*;
 
 /// Standard Runner API URN for the bytes coder.
@@ -62,5 +66,36 @@ pub const URN_NULLABLE: &str = "beam:coder:nullable:v1";
 pub const URN_WINDOWED_VALUE: &str = "beam:coder:windowed_value:v1";
 /// Standard Runner API URN for the parameterized windowed value coder.
 pub const URN_PARAM_WINDOWED_VALUE: &str = "beam:coder:param_windowed_value:v1";
+/// Standard Runner API URN for the timer coder.
+pub const URN_TIMER: &str = "beam:coder:timer:v1";
+/// Standard Runner API URN for the schema row coder.
+pub const URN_ROW: &str = "beam:coder:row:v1";
 /// Standard Runner API URN for the state-backed iterable coder.
 pub const URN_STATE_BACKED_ITERABLE: &str = "beam:coder:state_backed_iterable:v1";
+/// Standard Runner API URN for the v2 windowed value coder (not advertised in `SUPPORTED_CODER_URNS`).
+pub const URN_WINDOWED_VALUE_V2: &str = "beam:coder:windowed_value:v2";
+/// Standard Runner API URN for the v2 timer coder (not advertised in `SUPPORTED_CODER_URNS`).
+pub const URN_TIMER_V2: &str = "beam:coder:timer:v2";
+
+/// Coder URNs that this SDK can decode.
+///
+/// Each URN must have a dispatch arm in [`skip_coder_value`]. An advertised coder lets the
+/// runner send that encoding without a length prefix. Do not list a coder that the SDK
+/// cannot parse: the result is a corrupt data stream, not a clean error.
+pub const SUPPORTED_CODER_URNS: &[&str] = &[
+    URN_BYTES,
+    URN_BOOL,
+    URN_STRING_UTF8,
+    URN_VARINT,
+    URN_DOUBLE,
+    URN_KV,
+    URN_ITERABLE,
+    URN_STATE_BACKED_ITERABLE,
+    URN_LENGTH_PREFIX,
+    URN_GLOBAL_WINDOW,
+    URN_INTERVAL_WINDOW,
+    URN_NULLABLE,
+    URN_WINDOWED_VALUE,
+    URN_PARAM_WINDOWED_VALUE,
+    URN_TIMER,
+];

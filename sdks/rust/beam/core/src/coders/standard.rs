@@ -42,6 +42,11 @@ pub fn take_bytes<'a>(input: &mut &'a [u8], len: usize) -> Result<&'a [u8], std:
     Ok(head)
 }
 
+/// The bytes between `start` and `rest`, where `rest` is what is left of `start` after reads.
+pub(crate) fn consumed<'a>(start: &'a [u8], rest: &[u8]) -> &'a [u8] {
+    &start[..start.len() - rest.len()]
+}
+
 pub(super) fn read_array<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], std::io::Error> {
     let bytes = take_bytes(input, N)?;
     let mut buf = [0u8; N];
@@ -84,6 +89,12 @@ pub(super) fn write_count(len: usize, output: &mut Vec<u8>) -> Result<(), CoderE
 pub(super) fn read_varint_len(input: &mut &[u8]) -> Result<usize, CoderError> {
     let len = VarIntCoder::decode_varint(input)?;
     usize::try_from(len).map_err(|_| CoderError::Format(format!("Negative length: {len}")))
+}
+
+/// Reads a varint-length-prefixed byte slice from `reader` without copying.
+pub(super) fn read_nested_bytes<'a>(reader: &mut &'a [u8]) -> Result<&'a [u8], CoderError> {
+    let len = read_varint_len(reader)?;
+    Ok(take_bytes(reader, len)?)
 }
 
 /// Writes a byte payload, with a varint length prefix in `Nested` context.
