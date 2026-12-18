@@ -61,6 +61,12 @@ pub struct SideInputScope<'s> {
     window: &'s [u8],
 }
 
+impl<'s> SideInputScope<'s> {
+    pub(crate) fn new(reader: Option<&'s dyn SideInputReader>, window: &'s [u8]) -> Self {
+        Self { reader, window }
+    }
+}
+
 /// The value of an [`IterView`](super::IterView): the elements of the side input window, read
 /// lazily.
 pub struct SideIter<'s, T> {
