@@ -17,7 +17,12 @@
  * under the License.
  */
 
-//! Pipeline values and side-input windowing helpers.
+//! The values that flow into and out of [`PTransform`]s.
+//!
+//! [`PDone`] implements only [`POutput`], so code that reads from the result of a sink
+//! fails to compile.
+//!
+//! [`PTransform`]: crate::transforms::PTransform
 
 mod pcollection;
 mod pvalue;
@@ -25,7 +30,12 @@ mod view;
 
 pub use pcollection::{IsBounded, PCollection, PCollectionList};
 pub use pvalue::{PBegin, PDone, PInput, POutput};
+#[doc(hidden)]
+pub use view::SideInputScope;
 pub use view::{
-    SideInputWindowing, URN_WINDOW_MAPPING_GLOBAL, URN_WINDOW_MAPPING_IDENTITY,
-    URN_WINDOW_MAPPING_WINDOW_FN,
+    AnySideInput, IntoSideInputs, Iter, IterView, MapView, Multimap, MultimapView, PCollectionView,
+    SideDict, SideInputKind, SideInputWindowing, SideInputs, SideIter, SideMap, Singleton,
+    SingletonView, URN_SIDE_INPUT_ITERABLE, URN_SIDE_INPUT_MULTIMAP, URN_VIEW_FN_ITERABLE,
+    URN_VIEW_FN_MULTIMAP, URN_VIEW_FN_SINGLETON, URN_WINDOW_MAPPING_GLOBAL,
+    URN_WINDOW_MAPPING_IDENTITY, URN_WINDOW_MAPPING_WINDOW_FN, ViewKind,
 };
