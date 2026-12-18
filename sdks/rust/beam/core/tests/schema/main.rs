@@ -19,4 +19,5 @@
 
 //! Schema model and proto conversion tests.
 
+mod row_struct_coder_test;
 mod schema_test;

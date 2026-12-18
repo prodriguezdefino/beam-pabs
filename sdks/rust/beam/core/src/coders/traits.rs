@@ -275,6 +275,25 @@ impl<T: DefaultCoder> FieldMapCache<T> {
         let cx = self.decode_context(schema, state_reader)?;
         cx.decode_bytes(bytes)
     }
+
+    /// Converts `element` to `T`. A [`Row`](crate::schema::Row) maps by its own schema.
+    /// Encoded bytes decode with `schema`, the schema that wrote them.
+    pub fn from_row_element(
+        &mut self,
+        element: crate::schema::RowElement,
+        schema: Option<&Arc<crate::schema::Schema>>,
+    ) -> Result<T, CoderError>
+    where
+        T: crate::schema::BeamRow,
+    {
+        match element {
+            crate::schema::RowElement::Row(row) => match self.get(Some(row.schema()))? {
+                Some(FieldMap::ByName(indices)) => Ok(T::from_row_mapped(&row, indices)?),
+                Some(FieldMap::Same) | None => Ok(T::from_row(&row)?),
+            },
+            crate::schema::RowElement::Encoded(bytes) => self.decode(&bytes, schema, None),
+        }
+    }
 }
 
 /// Encodes and decodes values of type `T` in a Beam wire format.

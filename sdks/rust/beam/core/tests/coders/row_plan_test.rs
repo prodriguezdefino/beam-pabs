@@ -21,27 +21,41 @@
 
 use std::sync::Arc;
 
-use beam_core::coders::{Coder, Context, FieldMapCache, RowCoder};
+use beam_core::coders::{Coder, Context, FieldMap, FieldMapCache, RowCoder, RowElementCoder};
 use beam_core::schema::{
-    Field, FieldType, FieldValue, Row, Schema, URN_DECIMAL, URN_MILLIS_INSTANT,
+    BeamRow, Field, FieldType, FieldValue, Row, RowElement, Schema, URN_DECIMAL, URN_MILLIS_INSTANT,
 };
 
 fn assert_plan_matches_static(schema: &Arc<Schema>, row: &Row) {
     let coder = RowCoder::new(Arc::clone(schema));
+    let elem_coder = RowElementCoder::new(Arc::clone(schema));
     let mut cache = FieldMapCache::<Row>::new();
 
     let mut via_plan = Vec::new();
     let mut via_static = Vec::new();
+    let mut via_elem = Vec::new();
     coder.encode(row, &mut via_plan, Context::Nested).unwrap();
     RowCoder::encode_row(row, &mut via_static).unwrap();
+    elem_coder
+        .encode(
+            &RowElement::Row(row.clone()),
+            &mut via_elem,
+            Context::Nested,
+        )
+        .unwrap();
     assert_eq!(via_plan, via_static);
+    assert_eq!(via_elem, via_static);
 
     let decoded_plan = coder
         .decode(&mut via_plan.as_slice(), Context::Nested)
         .unwrap();
     let decoded_cached = cache.decode(&via_plan, Some(schema), None).unwrap();
+    let decoded_elem = elem_coder
+        .decode(&mut via_plan.as_slice(), Context::Nested)
+        .unwrap();
     assert_eq!(&decoded_plan, row);
     assert_eq!(&decoded_cached, row);
+    assert_eq!(decoded_elem, RowElement::Row(row.clone()));
 }
 
 #[test]
@@ -200,4 +214,27 @@ fn compiled_row_plan_handles_empty_and_wide_schemas() {
     .unwrap();
     assert_plan_matches_static(&wide_schema, &all_present);
     assert_plan_matches_static(&wide_schema, &sparse_nulls);
+}
+
+#[derive(Debug, PartialEq, BeamRow)]
+#[beam(crate = "beam_core")]
+struct NeedsId {
+    id: i64,
+}
+
+#[test]
+fn field_map_cache_preserves_cached_entry_when_another_schema_fails() {
+    let good = Arc::new(Schema::builder().field("id", FieldType::int64()).build());
+    let bad = Arc::new(
+        Schema::builder()
+            .field("other", FieldType::string())
+            .build(),
+    );
+
+    let mut cache = FieldMapCache::<NeedsId>::new();
+    let first_ptr = cache.get(Some(&good)).unwrap().unwrap() as *const FieldMap;
+    assert!(cache.get(Some(&bad)).is_err());
+    // The prior valid entry for `good` must still be cached in place without reallocation.
+    let second_ptr = cache.get(Some(&good)).unwrap().unwrap() as *const FieldMap;
+    assert_eq!(first_ptr, second_ptr);
 }
