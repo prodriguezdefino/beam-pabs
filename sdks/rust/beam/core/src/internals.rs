@@ -48,9 +48,14 @@ pub use crate::pipeline::graph::PipelineInner;
 pub use crate::pipeline::graph::collect_input_components;
 #[doc(hidden)]
 pub use crate::schema::logical::minimal_twos_complement;
+pub use crate::transforms::dofn::side_input::{
+    ScopedSideInputReader, SideInputElements, SideInputError, SideInputReader, SingletonBytes,
+    extract_side_input_tags, extract_side_inputs,
+};
 pub use crate::transforms::dofn::timer::{
     TimeDomain, TimerChange, TimerCollector, TimerFamilySpec,
 };
+pub use crate::values::SideInputKind;
 
 mod sealed {
     pub trait Sealed {}
