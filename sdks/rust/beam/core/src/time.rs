@@ -192,3 +192,28 @@ impl DefaultCoder for Instant {
         i64::register_coder(registry)
     }
 }
+
+impl From<Instant> for prost_types::Timestamp {
+    fn from(instant: Instant) -> Self {
+        let millis = instant.as_millis();
+        let seconds = millis.div_euclid(1000);
+        let nanos = (millis.rem_euclid(1000) * 1_000_000) as i32;
+        Self { seconds, nanos }
+    }
+}
+
+impl From<&prost_types::Timestamp> for Instant {
+    fn from(ts: &prost_types::Timestamp) -> Self {
+        let millis = ts
+            .seconds
+            .saturating_mul(1000)
+            .saturating_add((ts.nanos as i64) / 1_000_000);
+        Self::from_millis(millis)
+    }
+}
+
+impl From<prost_types::Timestamp> for Instant {
+    fn from(ts: prost_types::Timestamp) -> Self {
+        Self::from(&ts)
+    }
+}
