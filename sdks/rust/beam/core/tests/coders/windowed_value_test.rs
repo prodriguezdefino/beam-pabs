@@ -24,10 +24,11 @@ use std::time::Duration;
 
 use beam_core::Instant;
 use beam_core::coders::{
-    BytesCoder, Coder, Context, DrainMode, ElementMetadata, GlobalWindow, GlobalWindowCoder,
-    IntervalWindow, IntervalWindowCoder, LengthPrefixCoder, PaneInfo, ParamWindowedValueCoder,
-    Timing, ValueKind, VarIntCoder, WindowedValue, WindowedValueCoder,
+    BytesCoder, Coder, Context, DrainMode, ElementMetadata, GlobalWindowCoder, IntervalWindowCoder,
+    LengthPrefixCoder, PaneInfo, ParamWindowedValueCoder, Timing, ValueKind, VarIntCoder,
+    WindowedValue, WindowedValueCoder,
 };
+use beam_core::windowing::{GlobalWindow, IntervalWindow};
 
 use super::common::{beam_timestamp, format_message};
 

@@ -28,10 +28,11 @@ use std::io::ErrorKind;
 
 use beam_core::Instant;
 use beam_core::coders::{
-    Coder, Context, DrainMode, ElementMetadata, GlobalWindow, IntervalWindow, IntervalWindowCoder,
-    PaneInfo, StringUtf8Coder, Timing, URN_BYTES, URN_GLOBAL_WINDOW, URN_WINDOWED_VALUE, ValueKind,
-    VarIntCoder, WindowedValue, WindowedValueCoder, skip_coder_value, skip_pane_info,
+    Coder, Context, DrainMode, ElementMetadata, IntervalWindowCoder, PaneInfo, StringUtf8Coder,
+    Timing, URN_BYTES, URN_GLOBAL_WINDOW, URN_WINDOWED_VALUE, ValueKind, VarIntCoder,
+    WindowedValue, WindowedValueCoder, skip_coder_value, skip_pane_info,
 };
+use beam_core::windowing::{GlobalWindow, IntervalWindow};
 use beam_model::pipeline::{Coder as ProtoCoder, FunctionSpec};
 
 use super::common::varints;
