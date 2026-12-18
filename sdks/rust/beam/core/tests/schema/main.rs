@@ -19,5 +19,8 @@
 
 //! Schema model and proto conversion tests.
 
+mod generic_and_wire_test;
 mod row_struct_coder_test;
+mod schema_derive_test;
+mod schema_proptest;
 mod schema_test;
