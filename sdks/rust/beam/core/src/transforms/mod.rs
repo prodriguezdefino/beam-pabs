@@ -39,7 +39,7 @@ pub use dofn::{
     FinishOutput, MapState, MultimapState, OrderedListState, OutputBuilder, Outputs,
     ProcessContext, SetState, StateRowSchemas, ValueState, WithFinalizer,
 };
-pub(crate) use handler::{ElementSink, TransformFn, TypedElement};
+pub(crate) use handler::{BundleHandler, ElementSink, HandlerInstance, TransformFn, TypedElement};
 pub use impulse::Impulse;
 
 pub(crate) use display_data::DisplayDataBuilder;
