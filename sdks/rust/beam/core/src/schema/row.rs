@@ -21,6 +21,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
+use crate::coders::{CoderError, RowCoder};
+
 use super::error::SchemaError;
 use super::types::{AtomicType, Field, FieldType, Schema, TypeInfo};
 
@@ -372,6 +374,18 @@ impl Row {
                 _ => None,
             },
         )
+    }
+
+    /// Encodes this row in the standard `beam:coder:row:v1` wire format.
+    pub fn to_row_bytes(&self) -> Result<Vec<u8>, CoderError> {
+        let mut buf = Vec::new();
+        RowCoder::encode_row(self, &mut buf)?;
+        Ok(buf)
+    }
+
+    /// Decodes a row from the standard `beam:coder:row:v1` wire format.
+    pub fn from_row_bytes(schema: &Arc<Schema>, bytes: &[u8]) -> Result<Self, CoderError> {
+        RowCoder::decode_row(schema, &mut { bytes })
     }
 }
 
