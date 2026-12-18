@@ -251,3 +251,20 @@ impl TryFrom<proto::WindowingStrategy> for WindowingStrategy {
         Self::try_from(&strategy)
     }
 }
+
+/// Whether `input` is windowed by the global window function. An unresolved strategy, which
+/// only an unexpanded cross-language output has, counts as global: rejecting it would be a guess.
+///
+/// Do not add or skip a transform on the result when `input` can be a cross-language output: a
+/// worker does not resolve that strategy, so its graph would differ from the launcher graph.
+pub fn is_globally_windowed<T: 'static>(input: &crate::values::PCollection<T>) -> bool {
+    let ws_id = input.windowing_strategy_id();
+    input
+        .pipeline()
+        .lock()
+        .components
+        .windowing_strategies
+        .get(&ws_id)
+        .and_then(|ws| ws.window_fn.as_ref())
+        .is_none_or(|spec| spec.urn == crate::pipeline::constants::URN_WINDOW_FN_GLOBAL_WINDOWS)
+}
