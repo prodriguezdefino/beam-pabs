@@ -49,6 +49,12 @@ pub(crate) trait MetricCell: Clone + Sized {
     const TYPE_URN: &'static str;
 
     fn encode_cell(&self) -> Vec<u8>;
+
+    fn decode_cell(payload: &[u8]) -> Result<Self, String>;
+
+    /// Combines `other`, a cell with the same name, into this one. Query results call it in
+    /// transform order, so a tie between gauges goes to the last transform.
+    fn combine(&mut self, other: &Self);
 }
 
 impl MetricCell for i64 {
@@ -61,9 +67,20 @@ impl MetricCell for i64 {
         let _ = VarIntCoder::encode_varint(*self, &mut payload);
         payload
     }
+
+    fn decode_cell(payload: &[u8]) -> Result<Self, String> {
+        VarIntCoder::decode_varint(&mut &payload[..])
+            .map_err(|e| format!("Failed to decode a counter: {e}"))
+    }
+
+    fn combine(&mut self, other: &Self) {
+        // A counter wraps on overflow, as in the container.
+        *self = self.wrapping_add(*other);
+    }
 }
 
-/// Implements [`MetricCell`] for a value type with `encode_payload`.
+/// Implements [`MetricCell`] for a value type with `encode_payload`, `decode_payload` and
+/// `merge`.
 macro_rules! payload_cell {
     ($value:ty, $urn:expr, $type_urn:expr) => {
         impl MetricCell for $value {
@@ -72,6 +89,15 @@ macro_rules! payload_cell {
 
             fn encode_cell(&self) -> Vec<u8> {
                 self.encode_payload()
+            }
+
+            fn decode_cell(payload: &[u8]) -> Result<Self, String> {
+                Self::decode_payload(payload)
+            }
+
+            fn combine(&mut self, other: &Self) {
+                // Query results ignore the flag for dropped values.
+                self.merge(other);
             }
         }
     };
