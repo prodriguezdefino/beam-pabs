@@ -24,6 +24,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
+use crate::options::groups::ResourceHintsOptions;
 use crate::pipeline::constants::{
     URN_RESOURCE_ACCELERATOR, URN_RESOURCE_CPU_COUNT, URN_RESOURCE_MAX_ACTIVE_BUNDLES_PER_WORKER,
     URN_RESOURCE_MIN_RAM_BYTES,
@@ -170,6 +171,19 @@ impl ResourceHints {
         };
 
         Ok((urn, payload))
+    }
+}
+
+impl TryFrom<&ResourceHintsOptions> for ResourceHints {
+    type Error = ResourceHintError;
+
+    fn try_from(opts: &ResourceHintsOptions) -> Result<Self, Self::Error> {
+        let mut hints = Self::new();
+        for raw in &opts.resource_hints {
+            let (urn, payload) = Self::parse_hint(raw)?;
+            hints.hints.insert(urn, payload);
+        }
+        Ok(hints)
     }
 }
 
