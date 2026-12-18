@@ -19,6 +19,7 @@
 
 use std::sync::Arc;
 
+use beam_core::internals::{encoding_order, minimal_twos_complement, skip_field_value};
 use beam_core::schema::{
     AtomicType, Field, FieldType, FieldValue, Row, Schema, SchemaError, TypeInfo,
 };
@@ -378,4 +379,36 @@ fn schema_options_and_logical_type_argument_round_trip_from_proto() {
     assert_eq!(proto::Schema::from(&schema), original);
     let round_tripped = Schema::from_proto_bytes(&schema.to_proto_bytes()).expect("round trip");
     assert_eq!(round_tripped, schema);
+}
+
+#[test]
+fn minimal_twos_complement_and_row_wire_helpers() {
+    assert_eq!(minimal_twos_complement(&0_i128.to_be_bytes()), &[0x00]);
+    assert_eq!(minimal_twos_complement(&127_i128.to_be_bytes()), &[0x7F]);
+    assert_eq!(
+        minimal_twos_complement(&128_i128.to_be_bytes()),
+        &[0x00, 0x80]
+    );
+    assert_eq!(minimal_twos_complement(&(-1_i128).to_be_bytes()), &[0xFF]);
+    assert_eq!(
+        minimal_twos_complement(&(-129_i128).to_be_bytes()),
+        &[0xFF, 0x7F]
+    );
+    let mut i256_pos = [0x00u8; 32];
+    i256_pos[31] = 0x2A;
+    assert_eq!(minimal_twos_complement(&i256_pos), &[0x2A]);
+    let mut i256_neg = [0xFFu8; 32];
+    i256_neg[31] = 0x80;
+    assert_eq!(minimal_twos_complement(&i256_neg), &[0x80]);
+
+    let ordered = Schema::new(vec![
+        Field::new("b", FieldType::string()).with_encoding_position(1),
+        Field::new("a", FieldType::int64()).with_encoding_position(0),
+    ]);
+    assert_eq!(encoding_order(&ordered), Some(vec![1, 0]));
+
+    let bytes = [0x03, b'a', b'b', b'c', 0xEE];
+    let mut cursor = bytes.as_slice();
+    skip_field_value(&FieldType::string(), &mut cursor).unwrap();
+    assert_eq!(cursor, &[0xEE]);
 }
