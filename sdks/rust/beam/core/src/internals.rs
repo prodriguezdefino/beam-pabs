@@ -56,6 +56,7 @@ pub use crate::transforms::handler::{
     BundleHandler, ElementSink, HandlerInstance, TransformFn, TypedElement,
 };
 pub use crate::values::SideInputKind;
+pub use crate::windowing::transform::{WindowIntoHandler, window_into_handler_key};
 
 /// A foldhash `HashMap` for tables hashed per element. Crate-private, so public APIs
 /// keep the standard `HashMap` and foldhash stays out of the SDK's semver surface.

@@ -46,5 +46,5 @@ pub use crate::transforms::{
 pub use crate::values::{PBegin, PCollection, PCollectionList, PCollectionView, PDone};
 pub use crate::windowing::{
     AccumulationMode, BoundedWindow, FixedWindows, GlobalWindows, IntervalWindow, Sessions,
-    SlidingWindows, Trigger, WindowFn,
+    SlidingWindows, Trigger, WindowFn, WindowInto,
 };
