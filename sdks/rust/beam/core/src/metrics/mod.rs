@@ -22,9 +22,23 @@
 //! metrics that DoFn code declares.
 
 pub(crate) mod context;
+pub(crate) mod lineage;
+pub(crate) mod query;
+pub(crate) mod scope;
+pub(crate) mod short_ids;
+pub(crate) mod system;
+pub(crate) mod user;
 pub(crate) mod values;
 
 pub use context::MetricKey;
+pub use lineage::{LINEAGE_NAMESPACE, LINEAGE_SINKS, LINEAGE_SOURCES, Lineage};
+pub use query::{
+    MetricFilter, MetricPhase, MetricReading, MetricResult, MetricResults, MetricValue,
+};
+pub use user::{
+    BoundedTrie, Counter, Distribution, Gauge, Histogram, Metrics, RETRY_WAIT_COUNTER_NAME,
+    StringSet, THROTTLE_TIME_COUNTER_NAME, THROTTLE_TIME_NAMESPACE,
+};
 pub use values::{
     BOUNDED_TRIE_DEFAULT_BOUND, BoundedTrieValue, DistributionValue, GaugeValue, HistogramBuckets,
     HistogramValue, STRING_SET_MAX_BYTES, StringSetValue,

@@ -28,3 +28,11 @@ use std::collections::HashMap;
 pub(crate) type FastHashMap<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
 
 pub use crate::metrics::context::MetricsContainer;
+pub use crate::metrics::scope::{
+    MetricsScope, TransformMetrics, TransformSelection, process_wide_container,
+};
+pub use crate::metrics::short_ids::ShortIdCache;
+pub use crate::metrics::system::{
+    data_channel_read_index, element_count, finish_bundle_msecs, process_bundle_msecs,
+    sampled_byte_size, start_bundle_msecs, total_msecs, work_completed, work_remaining,
+};
