@@ -19,4 +19,9 @@
 
 //! DoFn/ParDo timer specifications and execution helpers.
 
+pub(crate) mod state;
 pub(crate) mod timer;
+
+pub use state::{
+    BagState, MapState, MultimapState, OrderedListState, SetState, StateRowSchemas, ValueState,
+};
