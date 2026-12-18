@@ -48,6 +48,9 @@ pub use crate::pipeline::graph::PipelineInner;
 pub use crate::pipeline::graph::collect_input_components;
 #[doc(hidden)]
 pub use crate::schema::logical::minimal_twos_complement;
+pub use crate::transforms::dofn::timer::{
+    TimeDomain, TimerChange, TimerCollector, TimerFamilySpec,
+};
 
 mod sealed {
     pub trait Sealed {}

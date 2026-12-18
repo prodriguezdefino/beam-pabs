@@ -31,10 +31,10 @@ use std::sync::Arc;
 use beam_core::Instant;
 use beam_core::coders::{
     CausedByDrain, Coder, CoderError, Context, ElementMetadata, GlobalWindowCoder,
-    IntervalWindowCoder, PaneInfo, ParamWindowedValueCoder, StringUtf8Coder, Timing, URN_BYTES,
-    URN_GLOBAL_WINDOW, URN_KV, URN_LENGTH_PREFIX, URN_PARAM_WINDOWED_VALUE, URN_ROW,
-    URN_STRING_UTF8, URN_VARINT, ValueKind, VarIntCoder, WindowedValue, extract_kv_key_bytes,
-    extract_row_schema, skip_coder_value,
+    IntervalWindowCoder, PaneInfo, ParamWindowedValueCoder, SkipPlan, StringUtf8Coder, Timing,
+    URN_BYTES, URN_GLOBAL_WINDOW, URN_KV, URN_LENGTH_PREFIX, URN_PARAM_WINDOWED_VALUE, URN_ROW,
+    URN_STRING_UTF8, URN_VARINT, ValueKind, VarIntCoder, WindowedValue, extract_row_schema,
+    kv_key_coder_id, skip_coder_value,
 };
 use beam_core::schema::{Field, FieldType, Schema};
 use beam_core::windowing::{GlobalWindow, IntervalWindow};
@@ -466,7 +466,7 @@ fn skip_handles_a_length_prefixed_element() {
 }
 
 #[test]
-fn extract_kv_key_bytes_sees_through_the_wrapper() {
+fn skip_plan_key_slice_sees_through_the_wrapper() {
     let coders = kv_param_windowed_coders();
 
     let mut expected_key = Vec::new();
@@ -477,9 +477,10 @@ fn extract_kv_key_bytes_sees_through_the_wrapper() {
     let mut data = expected_key.clone();
     VarIntCoder::encode_varint(42, &mut data).unwrap();
 
+    let key_id = kv_key_coder_id("pwv", &coders).expect("param windowed KV should expose key");
     assert_eq!(
-        extract_kv_key_bytes(&data, "pwv", &coders),
-        Some(expected_key)
+        SkipPlan::new(key_id, &coders).key_slice(&data),
+        Some(expected_key.as_slice())
     );
 }
 

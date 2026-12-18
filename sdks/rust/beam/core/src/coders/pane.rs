@@ -152,7 +152,7 @@ impl PaneInfo {
     }
 
     /// Returns the low nibble of the leading byte: the two flags and the timing ordinal.
-    const fn flags(&self) -> u8 {
+    pub(crate) const fn flags(&self) -> u8 {
         let first = if self.is_first { 1 } else { 0 };
         let last = if self.is_last { 2 } else { 0 };
         first | last | ((self.timing as u8) << 2)
@@ -172,20 +172,33 @@ impl PaneInfo {
 
     /// Writes the pane. Set `element_metadata` if a metadata blob follows the pane.
     pub fn encode(&self, element_metadata: bool, writer: &mut impl Write) -> Result<(), Error> {
+        let mut out = Ok(());
+        self.encode_into(element_metadata, |chunk| {
+            if out.is_ok() {
+                out = writer.write_all(chunk);
+            }
+        });
+        out
+    }
+
+    /// Writes the pane into an infallible byte sink.
+    pub(crate) fn encode_into(&self, element_metadata: bool, mut put: impl FnMut(&[u8])) {
         let tag = self.encoding_tag();
         let metadata_bit = if element_metadata {
             Self::ELEMENT_METADATA_MASK
         } else {
             0
         };
-        writer.write_all(&[self.flags() | tag | metadata_bit])?;
+        put(&[self.flags() | tag | metadata_bit]);
+        let mut buf = [0u8; 10];
         if tag != Self::TAG_FIRST {
-            VarIntCoder::encode_varint(self.index, writer)?;
+            let len = VarIntCoder::encode_varint_bytes(self.index, &mut buf);
+            put(&buf[..len]);
         }
         if tag == Self::TAG_TWO_INDICES {
-            VarIntCoder::encode_varint(self.on_time_index, writer)?;
+            let len = VarIntCoder::encode_varint_bytes(self.on_time_index, &mut buf);
+            put(&buf[..len]);
         }
-        Ok(())
     }
 
     /// Reads a pane. The `bool` is true if a length-prefixed element metadata blob follows.

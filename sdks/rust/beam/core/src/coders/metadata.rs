@@ -81,6 +81,17 @@ impl ElementMetadata {
 
     /// Writes a length-prefixed proto, always populating `drain` and `value_kind`.
     pub fn encode(&self, writer: &mut impl Write) -> Result<(), CoderError> {
+        let mut out = Ok(());
+        self.encode_into(|chunk| {
+            if out.is_ok() {
+                out = writer.write_all(chunk);
+            }
+        });
+        out.map_err(Into::into)
+    }
+
+    /// Writes a length-prefixed proto into an infallible byte sink.
+    pub(crate) fn encode_into(&self, mut put: impl FnMut(&[u8])) {
         let drain = match self.drain {
             CausedByDrain::Normal => drain_mode::Enum::NotDraining,
             CausedByDrain::CausedByDrain => drain_mode::Enum::Draining,
@@ -101,9 +112,10 @@ impl ElementMetadata {
         }
         .encode_to_vec();
 
-        VarIntCoder::encode_varint(bytes.len() as i64, writer)?;
-        writer.write_all(&bytes)?;
-        Ok(())
+        let mut buf = [0u8; 10];
+        let len = VarIntCoder::encode_varint_bytes(bytes.len() as i64, &mut buf);
+        put(&buf[..len]);
+        put(&bytes);
     }
 
     /// Reads a length-prefixed metadata proto. An unknown value kind is an error.

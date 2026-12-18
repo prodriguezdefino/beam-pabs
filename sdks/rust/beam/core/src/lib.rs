@@ -23,7 +23,7 @@
 //! - [`transforms`] — the [`PTransform`](transforms::PTransform) trait that builds the graph.
 //! - [`coders`] — how elements are serialized on the wire.
 //! - [`pipeline`] — the graph itself, and its translation to the Runner API.
-//! - [`options`] — configuring pipeline execution.
+//! - [`options`] and [`runners`] — configuring and dispatching execution.
 //! - [`internals`] — runner and worker-harness plumbing. Pipeline authors do not need it.
 //!
 //! Start with [`prelude`]. This crate uses `apply` style (`pcoll.apply(.., Map::new())`); the
@@ -36,6 +36,7 @@ pub mod metrics;
 pub mod options;
 pub mod pipeline;
 pub mod prelude;
+pub mod runners;
 pub mod schema;
 pub(crate) mod time;
 pub mod transforms;

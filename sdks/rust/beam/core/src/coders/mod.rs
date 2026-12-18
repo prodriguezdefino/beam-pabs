@@ -23,6 +23,7 @@
 mod composite;
 mod decimal;
 pub(crate) mod display;
+mod header;
 mod iterable;
 mod metadata;
 mod pane;
@@ -36,6 +37,7 @@ pub(crate) mod windowed;
 
 pub use composite::*;
 pub use decimal::*;
+pub use header::WindowedHeader;
 pub use iterable::*;
 pub use metadata::*;
 pub use pane::*;
