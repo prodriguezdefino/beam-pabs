@@ -54,6 +54,7 @@ dependencies = [
  "foldhash 0.2.0",
  "proptest",
  "prost",
+ "prost-types",
  "rust_decimal",
  "serde",
  "serde-saphyr",

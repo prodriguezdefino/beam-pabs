@@ -93,7 +93,7 @@ impl fmt::Display for IntervalWindow {
 pub struct IntervalWindowCoder;
 
 /// Writes an interval window: the end timestamp, then the span as a varint.
-fn write_interval_window(
+pub(crate) fn write_interval_window(
     value: &IntervalWindow,
     writer: &mut impl Write,
 ) -> Result<(), CoderError> {
