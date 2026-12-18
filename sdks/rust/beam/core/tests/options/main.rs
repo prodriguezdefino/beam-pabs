@@ -20,4 +20,5 @@
 //! Pipeline options, CLI parsing, environment, and capability tests.
 
 mod capabilities_test;
+mod secret_test;
 mod to_string_test;
