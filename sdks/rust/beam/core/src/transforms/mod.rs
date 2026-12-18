@@ -32,6 +32,9 @@ pub mod display_data;
 pub(crate) mod dofn;
 mod impulse;
 
+pub use dofn::{
+    BagState, MapState, MultimapState, OrderedListState, SetState, StateRowSchemas, ValueState,
+};
 pub use impulse::Impulse;
 
 pub(crate) use display_data::DisplayDataBuilder;
