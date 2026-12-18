@@ -17,12 +17,23 @@
  * under the License.
  */
 
-//! DoFn/ParDo state, side inputs, and timers.
+//! DoFn/ParDo execution, context, state and timers.
+//!
+//! This module is crate-private. [`crate::transforms`] exports the user items and
+//! [`crate::internals`] exports the runner plumbing.
 
+pub(crate) mod context;
+pub(crate) mod outputs;
 pub(crate) mod side_input;
 pub(crate) mod state;
 pub(crate) mod timer;
 
+pub(crate) use context::HandlerContext;
+pub use context::{
+    BundleWindows, DEFAULT_FINALIZER_EXPIRY, Finalizer, FinishBundleContext, FinishOutput,
+    OutputBuilder, ProcessContext,
+};
+pub use outputs::{Outputs, WithFinalizer};
 pub use state::{
     BagState, MapState, MultimapState, OrderedListState, SetState, StateRowSchemas, ValueState,
 };

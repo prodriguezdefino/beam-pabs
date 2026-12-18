@@ -24,8 +24,8 @@
 //! use beam::prelude::*;
 //! ```
 //!
-//! Pipeline, options, PValues, the `PTransform` trait, common windows and triggers, user
-//! metrics and rows.
+//! Pipeline, options, PValues, the `PTransform` trait, state and timer specs, common windows
+//! and triggers, user metrics and rows.
 //!
 //! Specialised items stay in their modules: [`crate::pipeline`] (resource hints),
 //! [`crate::metrics`] (query API), [`crate::coders`] and [`crate::internals`].
@@ -40,7 +40,8 @@ pub use crate::runners::{JobState, PipelineResult};
 pub use crate::schema::BeamEnum;
 pub use crate::schema::{BeamRow, Row, Schema};
 pub use crate::transforms::{
-    BagState, MapState, MultimapState, OrderedListState, PTransform, SetState, ValueState,
+    BagState, FinishBundleContext, MapState, MultimapState, OrderedListState, PTransform,
+    ProcessContext, SetState, ValueState,
 };
 pub use crate::values::{PBegin, PCollection, PCollectionList, PCollectionView, PDone};
 pub use crate::windowing::{

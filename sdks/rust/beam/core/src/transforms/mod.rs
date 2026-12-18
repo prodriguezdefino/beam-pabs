@@ -19,7 +19,8 @@
 
 //! Transforms: the operations that build a pipeline's graph.
 //!
-//! A [`PTransform`] expands a [`PInput`] into a [`POutput`].
+//! A [`PTransform`] expands a [`PInput`] into a [`POutput`]. The byte-level handlers that a
+//! runner executes are in [`crate::internals`].
 //!
 //! This crate is `apply`-style: `pcoll.apply("Name", Map::new(f))`. Method syntax
 //! (`.map(..)`) comes from extension traits in `apache-beam-fluent`; `beam::prelude`
@@ -30,11 +31,15 @@ use crate::values::{PInput, POutput};
 
 pub mod display_data;
 pub(crate) mod dofn;
+pub(crate) mod handler;
 mod impulse;
 
 pub use dofn::{
-    BagState, MapState, MultimapState, OrderedListState, SetState, StateRowSchemas, ValueState,
+    BagState, BundleWindows, DEFAULT_FINALIZER_EXPIRY, Finalizer, FinishBundleContext,
+    FinishOutput, MapState, MultimapState, OrderedListState, OutputBuilder, Outputs,
+    ProcessContext, SetState, StateRowSchemas, ValueState, WithFinalizer,
 };
+pub(crate) use handler::{ElementSink, TransformFn, TypedElement};
 pub use impulse::Impulse;
 
 pub(crate) use display_data::DisplayDataBuilder;
