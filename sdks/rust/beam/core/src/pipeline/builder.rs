@@ -32,11 +32,12 @@ use prost::Message;
 use super::constants::*;
 use super::error::PipelineError;
 use super::graph::PipelineInner;
+use super::rebuild::handler_key;
 use super::resources::ResourceHints;
 use super::{ExpansionMode, Pipeline};
 use crate::coders::{CoderRegistry, URN_BYTES, URN_KV, URN_ROW, coder_urn, peel_length_prefixes};
 use crate::options::PipelineOptions;
-use crate::runners::{self, PipelineResult, PipelineRunner, RunnerError};
+use crate::runners::{self, JobHandle, PipelineResult, PipelineRunner, RunnerError};
 use crate::schema::Schema;
 use crate::transforms::display_data::DisplayDataBuilder;
 use crate::transforms::{PTransform, TransformFn, TryPTransform};
@@ -93,7 +94,7 @@ impl Pipeline {
     }
 
     /// Sets default resource hints on the pipeline.
-    pub fn set_resource_hints(&self, hints: ResourceHints) {
+    fn set_resource_hints(&self, hints: ResourceHints) {
         self.lock().set_default_resource_hints(hints);
     }
 
@@ -149,16 +150,6 @@ impl Pipeline {
     /// Registers a coder and returns its id, reusing an identical registered coder.
     pub fn register_coder(&self, urn: &str, component_coder_ids: Vec<String>) -> String {
         self.lock().register_coder(urn, component_coder_ids)
-    }
-
-    /// Returns the component coder ids of `coder_id`, or an empty list if it is not registered.
-    pub fn coder_components(&self, coder_id: &str) -> Vec<String> {
-        self.lock()
-            .components
-            .coders
-            .get(coder_id)
-            .map(|c| c.component_coder_ids.clone())
-            .unwrap_or_default()
     }
 
     /// Registers a `beam:coder:kv:v1` coder of `key` and `value`.
@@ -487,23 +478,12 @@ impl Pipeline {
     /// them. A registered type travels in the graph with the values of the launcher; see
     /// `#[derive(Register)]` and `beam::register!`.
     pub fn rebuild_path_transforms(&self) -> Vec<String> {
-        let components = self.to_proto().components.unwrap_or_default();
-        let mut names: Vec<String> = components
+        let lock = self.lock();
+        let mut names: Vec<String> = lock
+            .components
             .transforms
             .values()
-            .filter(|transform| transform.subtransforms.is_empty())
-            .filter(|transform| {
-                let Some(spec) = &transform.spec else {
-                    return false;
-                };
-                match spec.urn.as_str() {
-                    URN_PAR_DO => proto::ParDoPayload::decode(spec.payload.as_slice())
-                        .ok()
-                        .and_then(|payload| payload.do_fn)
-                        .is_some_and(|do_fn| do_fn.urn == URN_RUST_DOFN),
-                    _ => false,
-                }
-            })
+            .filter(|transform| handler_key(transform).is_some())
             .map(|transform| transform.unique_name.clone())
             .collect();
         names.sort();
@@ -645,6 +625,13 @@ impl Pipeline {
     pub async fn run(&self) -> Result<PipelineResult, RunnerError> {
         let options = self.options();
         runners::run(self, &options).await
+    }
+
+    /// Validates and submits the pipeline to the runner that its options select, and returns
+    /// a handle to the job without waiting for it to end.
+    pub async fn submit(&self) -> Result<Box<dyn JobHandle>, RunnerError> {
+        let options = self.options();
+        runners::submit(self, &options).await
     }
 
     /// Executes the pipeline with an explicitly constructed runner.
