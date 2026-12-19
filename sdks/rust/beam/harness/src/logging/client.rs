@@ -130,62 +130,6 @@ impl LoggingClient {
         self.entry_tx.same_channel(&other.entry_tx)
     }
 
-    /// Sends a log entry with an optional stack trace to the logging stream.
-    fn log_with_trace(
-        &self,
-        severity: log_entry::severity::Enum,
-        message: impl Into<String>,
-        trace: impl Into<String>,
-        instruction_id: Option<&str>,
-        transform_id: Option<&str>,
-    ) -> Result<(), LoggingError> {
-        let entry = LogEntry {
-            severity: severity as i32,
-            timestamp: Some(super::now_timestamp()),
-            message: message.into(),
-            trace: trace.into(),
-            instruction_id: instruction_id.unwrap_or_default().to_string(),
-            transform_id: transform_id.unwrap_or_default().to_string(),
-            log_location: String::new(),
-            thread: std::thread::current().name().unwrap_or("").to_string(),
-            custom_data: None,
-        };
-
-        self.log_entry(entry)
-    }
-
-    /// Sends a log entry with optional instruction and transform IDs to the logging stream.
-    pub fn log(
-        &self,
-        severity: log_entry::severity::Enum,
-        message: impl Into<String>,
-        instruction_id: Option<&str>,
-        transform_id: Option<&str>,
-    ) -> Result<(), LoggingError> {
-        self.log_with_trace(
-            severity,
-            message,
-            String::new(),
-            instruction_id,
-            transform_id,
-        )
-    }
-
-    /// Logs an informational message.
-    pub fn info(&self, message: impl Into<String>) -> Result<(), LoggingError> {
-        self.log(log_entry::severity::Enum::Info, message, None, None)
-    }
-
-    /// Logs a warning message.
-    pub fn warn(&self, message: impl Into<String>) -> Result<(), LoggingError> {
-        self.log(log_entry::severity::Enum::Warn, message, None, None)
-    }
-
-    /// Logs an error message.
-    pub fn error(&self, message: impl Into<String>) -> Result<(), LoggingError> {
-        self.log(log_entry::severity::Enum::Error, message, None, None)
-    }
-
     /// Hands every entry logged before this call to gRPC without waiting for the next tick.
     /// Returns early if the stream is gone, or after 2s if the runner stopped reading it.
     pub async fn flush(&self) {
