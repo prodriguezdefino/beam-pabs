@@ -33,7 +33,18 @@ use beam_model::expansion::{
 };
 use beam_model::pipeline as proto;
 
-use crate::{ExpansionServiceServer, SchemaTransformRegistration, naming, replay, request};
+use crate::{
+    ExpansionServiceServer, SchemaTransformRegistration, managed, naming, replay, request,
+};
+
+fn error_response(error: impl Into<String>) -> Response<ExpansionResponse> {
+    Response::new(ExpansionResponse {
+        components: None,
+        transform: None,
+        requirements: Vec::new(),
+        error: error.into(),
+    })
+}
 
 #[async_trait]
 impl ExpansionServiceGrpc for ExpansionServiceServer {
@@ -54,6 +65,7 @@ impl ExpansionServiceGrpc for ExpansionServiceServer {
                 };
                 (id, config)
             })
+            .chain(std::iter::once(managed::discovery_entry()))
             .collect();
 
         Ok(Response::new(DiscoverSchemaTransformResponse {
@@ -68,32 +80,25 @@ impl ExpansionServiceGrpc for ExpansionServiceServer {
     ) -> Result<Response<ExpansionResponse>, Status> {
         let req = request.into_inner();
         let Some(transform_proto) = req.transform else {
-            return Ok(Response::new(ExpansionResponse {
-                components: None,
-                transform: None,
-                requirements: Vec::new(),
-                error: "ExpansionRequest missing transform".to_string(),
-            }));
+            return Ok(error_response("ExpansionRequest missing transform"));
         };
 
-        let Some(spec) = &transform_proto.spec else {
-            return Ok(Response::new(ExpansionResponse {
-                components: None,
-                transform: None,
-                requirements: Vec::new(),
-                error: "PTransform missing spec".to_string(),
-            }));
+        let Some(spec) = transform_proto.spec.clone() else {
+            return Ok(error_response("PTransform missing spec"));
         };
 
-        let (provider, config_row) = match request::resolve_request(spec) {
-            Ok(resolved) => resolved,
+        let request::Resolved {
+            provider,
+            config: config_row,
+            annotations,
+            spec: rewritten_spec,
+        } = match tokio::task::spawn_blocking(move || request::resolve_request(&spec)).await {
+            Ok(Ok(resolved)) => resolved,
+            Ok(Err(error)) => return Ok(error_response(error)),
             Err(error) => {
-                return Ok(Response::new(ExpansionResponse {
-                    components: None,
-                    transform: None,
-                    requirements: Vec::new(),
-                    error,
-                }));
+                return Ok(error_response(format!(
+                    "Request resolution task failed: {error}"
+                )));
             }
         };
         let identifier = provider.identifier();
@@ -113,12 +118,9 @@ impl ExpansionServiceGrpc for ExpansionServiceServer {
                 expansion_id: naming::new_expansion_id(),
             },
             Err(e) => {
-                return Ok(Response::new(ExpansionResponse {
-                    components: None,
-                    transform: None,
-                    requirements: Vec::new(),
-                    error: format!("Failed to encode config row for '{identifier}': {e}"),
-                }));
+                return Ok(error_response(format!(
+                    "Failed to encode config row for '{identifier}': {e}"
+                )));
             }
         };
 
@@ -126,12 +128,9 @@ impl ExpansionServiceGrpc for ExpansionServiceServer {
             match replay::build_expansion(provider.as_ref(), config_row, &replay) {
                 Ok(built) => built,
                 Err(e) => {
-                    return Ok(Response::new(ExpansionResponse {
-                        components: None,
-                        transform: None,
-                        requirements: Vec::new(),
-                        error: format!("Failed to expand '{identifier}': {e}"),
-                    }));
+                    return Ok(error_response(format!(
+                        "Failed to expand '{identifier}': {e}"
+                    )));
                 }
             };
 
@@ -303,16 +302,17 @@ impl ExpansionServiceGrpc for ExpansionServiceServer {
         components.transforms = match transforms {
             Ok(t) => t,
             Err(e) => {
-                return Ok(Response::new(ExpansionResponse {
-                    components: None,
-                    transform: None,
-                    requirements: Vec::new(),
-                    error: format!("Failed to rewrite payload during expansion: {e}"),
-                }));
+                return Ok(error_response(format!(
+                    "Failed to rewrite payload during expansion: {e}"
+                )));
             }
         };
 
         let mut expanded_transform = transform_proto.clone();
+        if let Some(spec) = rewritten_spec {
+            expanded_transform.spec = Some(spec);
+        }
+        expanded_transform.annotations.extend(annotations);
         expanded_transform.subtransforms = root_ids.iter().map(|id| prefix_transform(id)).collect();
         // Replace any placeholder outputs from the request with the outputs that the provider
         // built.
