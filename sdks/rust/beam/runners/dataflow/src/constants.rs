@@ -37,7 +37,7 @@ pub(crate) const OPTION_NAMESPACE_DATAFLOW: &str = "beam:option:dataflow:v1";
 pub(crate) use beam::pipeline::BEAM_SDK_VERSION;
 
 /// Default Dataflow v1b3 API endpoint.
-pub const DEFAULT_DATAFLOW_ENDPOINT: &str = "https://dataflow.googleapis.com";
+pub(crate) const DEFAULT_DATAFLOW_ENDPOINT: &str = "https://dataflow.googleapis.com";
 
 /// Dataflow Job Types
 pub const JOB_TYPE_BATCH: &str = "JOB_TYPE_BATCH";
@@ -49,9 +49,13 @@ pub const FNAPI_STREAMING: &str = "FNAPI_STREAMING";
 
 /// Runner v2 Experiment Flags
 pub const EXPERIMENT_USE_RUNNER_V2: &str = "use_runner_v2";
+pub const EXPERIMENT_STREAMING_ENGINE_STATE_TAG_ENCODING_V2_SUPPORTED: &str =
+    "streaming_engine_state_tag_encoding_v2_supported";
+pub const EXPERIMENT_ENABLE_STREAMING_ENGINE_STATE_TAG_ENCODING_V2: &str =
+    "enable_streaming_engine_state_tag_encoding_v2";
 
 /// Worker Pool Configuration Constants
-pub const WORKER_POOL_KIND_HARNESS: &str = "harness";
+pub(crate) const WORKER_POOL_KIND_HARNESS: &str = "harness";
 pub const WORKER_IP_UNSPECIFIED: &str = "WORKER_IP_UNSPECIFIED";
 pub const WORKER_IP_PRIVATE: &str = "WORKER_IP_PRIVATE";
 
@@ -62,16 +66,16 @@ pub const AUTOSCALING_ALGORITHM_BASIC: &str = "AUTOSCALING_ALGORITHM_BASIC";
 
 /// Staged Artifact Names
 pub const STAGED_WORKER_NAME: &str = "worker";
-pub const STAGED_MODEL_NAME: &str = "model";
+pub(crate) const STAGED_MODEL_NAME: &str = "model";
 
 /// Environment & Agent Metadata
-pub const DEFAULT_DATAFLOW_MAJOR_VERSION: &str = "6";
+pub(crate) const DEFAULT_DATAFLOW_MAJOR_VERSION: &str = "6";
 pub(crate) const DATAFLOW_USER_AGENT_NAME: &str = "Apache Beam Rust SDK";
 pub(crate) const DATAFLOW_RUNNER_DISPLAY_NAME: &str = "DataflowRunner";
 pub const DEFAULT_RUST_ENVIRONMENT_ID: &str = "rust_env";
 
 /// Default interval between polling requests when waiting for a Dataflow job to finish.
-pub const DEFAULT_JOB_POLL_INTERVAL: Duration = Duration::from_secs(5);
+pub(crate) const DEFAULT_JOB_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Consecutive failed job-status requests tolerated while waiting for a job, before the
 /// wait gives up and reports the last error. Transient failures reset the count.
@@ -89,16 +93,16 @@ pub(crate) const REQUEST_RETRY: Backoff = Backoff {
 
 /// Terminal and active Dataflow job states.
 pub const JOB_STATE_UNKNOWN: &str = "JOB_STATE_UNKNOWN";
-pub const JOB_STATE_STOPPED: &str = "JOB_STATE_STOPPED";
+pub(crate) const JOB_STATE_STOPPED: &str = "JOB_STATE_STOPPED";
 pub const JOB_STATE_RUNNING: &str = "JOB_STATE_RUNNING";
 pub const JOB_STATE_DONE: &str = "JOB_STATE_DONE";
 pub const JOB_STATE_FAILED: &str = "JOB_STATE_FAILED";
 pub const JOB_STATE_CANCELLED: &str = "JOB_STATE_CANCELLED";
 pub const JOB_STATE_UPDATED: &str = "JOB_STATE_UPDATED";
-pub const JOB_STATE_DRAINING: &str = "JOB_STATE_DRAINING";
+pub(crate) const JOB_STATE_DRAINING: &str = "JOB_STATE_DRAINING";
 pub const JOB_STATE_DRAINED: &str = "JOB_STATE_DRAINED";
 pub const JOB_STATE_PENDING: &str = "JOB_STATE_PENDING";
-pub const JOB_STATE_CANCELLING: &str = "JOB_STATE_CANCELLING";
+pub(crate) const JOB_STATE_CANCELLING: &str = "JOB_STATE_CANCELLING";
 pub const JOB_STATE_QUEUED: &str = "JOB_STATE_QUEUED";
 
 /// Error importance level for Dataflow job messages.

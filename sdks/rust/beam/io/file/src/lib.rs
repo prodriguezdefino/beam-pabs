@@ -23,6 +23,7 @@
 //! text connectors. Connectors that require external clients—such as object stores,
 //! message brokers, or databases—belong in separate crates.
 
+pub(crate) mod cache;
 pub(crate) mod compression;
 pub(crate) mod filebasedsource;
 pub mod fileio;
@@ -35,6 +36,8 @@ pub(crate) mod write_files;
 
 #[doc(hidden)]
 pub use beam as __beam;
+#[doc(hidden)]
+pub use cache::FileCache;
 pub use compression::{CompressedWriter, Compression};
 pub use filebasedsource::{
     DEFAULT_SPLIT_SIZE, FileBasedSource, FileBasedSourceFn, FileRecordReader,
