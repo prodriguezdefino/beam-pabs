@@ -30,12 +30,14 @@
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
+use std::sync::Arc;
 
 use beam_core::coders::{
     BeamIterable, BoolCoder, BytesCoder, Coder, CoderError, Context, DefaultCoder,
-    IntervalWindowCoder, LengthPrefixCoder, StringUtf8Coder, TimerCoder, URN_GLOBAL_WINDOW,
-    URN_VARINT, VarIntCoder,
+    IntervalWindowCoder, LengthPrefixCoder, RowCoder, StringUtf8Coder, TimerCoder,
+    URN_GLOBAL_WINDOW, URN_VARINT, VarIntCoder,
 };
+use beam_core::schema::{FieldType, Schema};
 use beam_model::pipeline::{Coder as ProtoCoder, FunctionSpec};
 
 /// A non-negative `i64` VarInt length that exceeds available memory.
@@ -192,6 +194,45 @@ fn a_bool_byte_other_than_zero_or_one_is_rejected() {
 }
 
 // ---------------------------------------------------------------------------
+// Row coder
+// ---------------------------------------------------------------------------
+
+fn one_field_schema(field_type: FieldType) -> Arc<Schema> {
+    Arc::new(Schema::builder().field("f", field_type).build())
+}
+
+#[test]
+fn row_fields_with_huge_lengths_fail_with_eof() {
+    let decimal = <rust_decimal::Decimal as beam_core::schema::BeamField>::beam_field_type();
+    // (field type, bytes before the 2^60 length: field count, null bitmask, decimal scale)
+    let cases: [(FieldType, &[u8]); 4] = [
+        (FieldType::int64(), &[1]), // the bitmask itself
+        (FieldType::string(), &[1, 0]),
+        (FieldType::bytes(), &[1, 0]),
+        (decimal, &[1, 0, 2]), // the unscaled value
+    ];
+    for (field_type, prefix) in cases {
+        let schema = one_field_schema(field_type);
+        let err = RowCoder::decode_row(&schema, &mut claims(prefix, HUGE).as_slice())
+            .expect_err("the claimed bytes are not present");
+        assert_eof(&err);
+    }
+}
+
+#[test]
+fn row_decimal_with_a_negative_length_is_a_format_error() {
+    let schema = one_field_schema(
+        <rust_decimal::Decimal as beam_core::schema::BeamField>::beam_field_type(),
+    );
+    let err = RowCoder::decode_row(&schema, &mut claims(&[1, 0, 2], -3).as_slice())
+        .expect_err("negative length");
+    assert!(
+        matches!(&err, CoderError::Format(msg) if msg == "Negative decimal length -3"),
+        "{err:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Iterables and timers
 // ---------------------------------------------------------------------------
 
@@ -244,6 +285,45 @@ fn timer_tag_with_a_huge_length_fails_with_eof() {
     let err = TimerCoder::decode(&mut &bytes.as_slice()[..], "key", "window", &coders)
         .expect_err("the tag is not present");
     assert_eq!(err.kind(), ErrorKind::UnexpectedEof, "{err}");
+}
+
+#[test]
+fn a_negative_row_container_count_is_a_format_error() {
+    // Field count 1, empty null bitmask, then a negative count.
+    let mut map_bytes = vec![1, 0];
+    map_bytes.extend_from_slice(&(-1i32).to_be_bytes());
+    let err = RowCoder::decode_row(
+        &one_field_schema(FieldType::map(FieldType::string(), FieldType::int64())),
+        &mut map_bytes.as_slice(),
+    )
+    .expect_err("negative map count");
+    assert_format(&err, "Negative element count: -1");
+
+    // Count -1 starts a chunked iterable, so -2 is invalid and a bare -1 hits EOF.
+    let mut array_bytes = vec![1, 0];
+    array_bytes.extend_from_slice(&(-2i32).to_be_bytes());
+    let err = RowCoder::decode_row(
+        &one_field_schema(FieldType::array(FieldType::int64())),
+        &mut array_bytes.as_slice(),
+    )
+    .expect_err("invalid negative array count");
+    assert_format(&err, "Invalid iterable count: -2");
+
+    let err = RowCoder::decode_row(
+        &one_field_schema(FieldType::array(FieldType::int64())),
+        &mut map_bytes.as_slice(),
+    )
+    .expect_err("truncated chunked array");
+    assert_eof(&err);
+}
+
+#[test]
+fn a_row_int32_outside_the_i32_range_is_a_format_error() {
+    let mut bytes = vec![1, 0];
+    bytes.extend(varint(1 << 40));
+    let err = RowCoder::decode_row(&one_field_schema(FieldType::int32()), &mut bytes.as_slice())
+        .expect_err("out of range");
+    assert_format(&err, "Int32 field value 1099511627776 is out of range");
 }
 
 #[test]

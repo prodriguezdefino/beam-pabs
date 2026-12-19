@@ -26,13 +26,15 @@
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
+use std::sync::Arc;
 
 use beam_core::coders::{
-    URN_BOOL, URN_BYTES, URN_DOUBLE, URN_GLOBAL_WINDOW, URN_INTERVAL_WINDOW, URN_ITERABLE, URN_KV,
-    URN_LENGTH_PREFIX, URN_NULLABLE, URN_PARAM_WINDOWED_VALUE, URN_ROW, URN_STRING_UTF8, URN_TIMER,
-    URN_VARINT, URN_WINDOWED_VALUE, VarIntCoder, extract_kv_key_bytes, extract_row_schema,
-    skip_coder_value, skip_pane_info,
+    RowCoder, URN_BOOL, URN_BYTES, URN_DOUBLE, URN_GLOBAL_WINDOW, URN_INTERVAL_WINDOW,
+    URN_ITERABLE, URN_KV, URN_LENGTH_PREFIX, URN_NULLABLE, URN_PARAM_WINDOWED_VALUE, URN_ROW,
+    URN_STRING_UTF8, URN_TIMER, URN_VARINT, URN_WINDOWED_VALUE, VarIntCoder, extract_kv_key_bytes,
+    extract_row_schema, skip_coder_value, skip_pane_info,
 };
+use beam_core::schema::{Field, FieldType, FieldValue, Row, Schema, TypeInfo, URN_MILLIS_INSTANT};
 use beam_model::pipeline::{Coder as ProtoCoder, FunctionSpec};
 
 /// Sentinel byte appended to verify that skip operations stop at the exact boundary.
@@ -291,6 +293,190 @@ fn timer_skips_a_pane_with_indices_and_metadata() {
         set.extend_from_slice(pane);
         assert_skips_exactly(&set, "timer", &coders, true);
     }
+}
+
+/// Returns a two-field schema for Row tests.
+fn row_schema() -> Arc<Schema> {
+    Arc::new(Schema::new(vec![
+        Field::new("id", FieldType::int64()),
+        Field::new("name", FieldType::string()),
+    ]))
+}
+
+/// Encodes a sample row with a schema from [`row_schema`].
+fn encoded_row(schema: &Arc<Schema>) -> Vec<u8> {
+    let row = Row::new(
+        Arc::clone(schema),
+        vec![
+            Some(FieldValue::Int64(42)),
+            Some(FieldValue::String("beam".to_string())),
+        ],
+    )
+    .expect("row must match its schema");
+
+    let mut buf = Vec::new();
+    RowCoder::encode_row(&row, &mut buf).expect("row must encode");
+    buf
+}
+
+#[test]
+fn row_skips_exactly_one_encoded_row() {
+    let schema = row_schema();
+    let mut coders = base_coders();
+    coders.insert(
+        "row".to_string(),
+        coder(URN_ROW, &[], schema.to_proto_bytes()),
+    );
+
+    assert_skips_exactly(&encoded_row(&schema), "row", &coders, true);
+}
+
+#[test]
+fn a_row_coder_with_a_corrupt_schema_is_an_error() {
+    let mut coders = base_coders();
+    coders.insert(
+        "row".to_string(),
+        coder(URN_ROW, &[], vec![0xFF, 0xFF, 0xFF, 0xFF]),
+    );
+
+    let encoded = [0u8; 4];
+    let mut cursor = &encoded[..];
+    let err = skip_coder_value(&mut cursor, "row", &coders, true)
+        .expect_err("an undecodable schema must not be skipped silently");
+    assert_eq!(err.kind(), ErrorKind::InvalidData);
+}
+
+/// A schema with every kind of field that changes the length of a row.
+fn every_kind_schema() -> Arc<Schema> {
+    let point = Schema::new(vec![
+        Field::new("x", FieldType::int32()),
+        Field::nullable("label", FieldType::string()),
+    ]);
+    Arc::new(Schema::new(vec![
+        Field::new("byte", FieldType::byte()),
+        Field::new("short", FieldType::int16()),
+        Field::new("float", FieldType::float()),
+        Field::new("double", FieldType::double()),
+        Field::new("flag", FieldType::boolean()),
+        Field::new("bytes", FieldType::bytes()),
+        Field::nullable("maybe", FieldType::int64()),
+        Field::new(
+            "tags",
+            FieldType::array(FieldType::string().with_nullable(true)),
+        ),
+        Field::new(
+            "counts",
+            FieldType::map(FieldType::string(), FieldType::int64()),
+        ),
+        Field::new("point", FieldType::row(point)),
+        Field::new(
+            "millis",
+            FieldType::logical(URN_MILLIS_INSTANT, Vec::new(), FieldType::int64()),
+        ),
+    ]))
+}
+
+fn every_kind_row(schema: &Arc<Schema>, maybe: Option<i64>) -> Vec<u8> {
+    let point = match &schema.fields[9].field_type.type_info {
+        TypeInfo::Row(point) => Arc::clone(point),
+        _ => unreachable!("field 9 is a row"),
+    };
+    let values = vec![
+        Some(FieldValue::Byte(-3)),
+        Some(FieldValue::Int16(1_000)),
+        Some(FieldValue::Float(0.5)),
+        Some(FieldValue::Double(2.25)),
+        Some(FieldValue::Boolean(true)),
+        Some(FieldValue::Bytes(vec![0, 1, 2])),
+        maybe.map(FieldValue::Int64),
+        Some(FieldValue::Array(vec![
+            Some(FieldValue::String("a".to_string())),
+            None,
+        ])),
+        Some(FieldValue::Map(vec![(
+            FieldValue::String("k".to_string()),
+            Some(FieldValue::Int64(300)),
+        )])),
+        Some(FieldValue::Row(
+            Row::new(point, vec![Some(FieldValue::Int32(-7)), None]).expect("point"),
+        )),
+        Some(FieldValue::Int64(1_700_000_000_000)),
+    ];
+    let row = Row::new(Arc::clone(schema), values).expect("the values match the schema");
+    let mut buf = Vec::new();
+    RowCoder::encode_row(&row, &mut buf).expect("row must encode");
+    buf
+}
+
+#[test]
+fn skip_row_stops_at_the_end_of_every_kind_of_row() {
+    let schema = every_kind_schema();
+    let positioned = Arc::new(Schema {
+        encoding_positions_set: true,
+        ..Schema::new(vec![
+            Field::new("late", FieldType::string()).with_encoding_position(1),
+            Field::new("early", FieldType::int64()).with_encoding_position(0),
+        ])
+    });
+    let positioned_row = Row::new(
+        Arc::clone(&positioned),
+        vec![
+            Some(FieldValue::String("text".to_string())),
+            Some(FieldValue::Int64(5)),
+        ],
+    )
+    .expect("positioned row");
+    let mut positioned_bytes = Vec::new();
+    RowCoder::encode_row(&positioned_row, &mut positioned_bytes).expect("row must encode");
+
+    let cases = [
+        ("every kind", &schema, every_kind_row(&schema, Some(9))),
+        ("a null field", &schema, every_kind_row(&schema, None)),
+        ("encoding positions", &positioned, positioned_bytes),
+    ];
+    cases.iter().for_each(|(case, schema, body)| {
+        let encoded = [body.as_slice(), &[SENTINEL]].concat();
+        let mut cursor = &encoded[..];
+        RowCoder::skip_row(schema, &mut cursor).expect(case);
+        assert_eq!(encoded.len() - cursor.len(), body.len(), "{case}");
+    });
+}
+
+#[test]
+fn skip_row_reports_a_cut_off_row_as_unexpected_eof() {
+    let schema = every_kind_schema();
+    let body = every_kind_row(&schema, Some(9));
+    // Every cut must say "wait for more bytes", or the harness drops a partial element.
+    (0..body.len()).for_each(|cut| {
+        let err = RowCoder::skip_row(&schema, &mut &body[..cut])
+            .expect_err("a cut-off row does not skip");
+        assert_eq!(err.kind(), ErrorKind::UnexpectedEof, "cut at {cut}");
+    });
+}
+
+#[test]
+fn skip_row_rejects_a_wrong_field_count_and_a_negative_element_count() {
+    let schema = row_schema();
+    let three_fields = [0x03, 0x00];
+    let err = RowCoder::skip_row(&schema, &mut &three_fields[..])
+        .expect_err("the field count must match the schema");
+    assert_eq!(err.kind(), ErrorKind::InvalidData);
+
+    let tags = Schema::new(vec![Field::new(
+        "tags",
+        FieldType::array(FieldType::string()),
+    )]);
+    // `-1` starts a chunked iterable, so `-2` is an invalid negative count while a bare `-1`
+    // truncates before the first chunk header.
+    let negative = [&[0x01, 0x00][..], &(-2i32).to_be_bytes()].concat();
+    let err = RowCoder::skip_row(&tags, &mut &negative.as_slice()[..])
+        .expect_err("an element count below -1 is invalid");
+    assert_eq!(err.kind(), ErrorKind::InvalidData);
+
+    let truncated_chunked = [&[0x01, 0x00][..], &(-1i32).to_be_bytes()].concat();
+    let err = RowCoder::skip_row(&tags, &mut &truncated_chunked.as_slice()[..])
+        .expect_err("a chunked iterable needs a terminating chunk header");
+    assert_eq!(err.kind(), ErrorKind::UnexpectedEof);
 }
 
 #[test]
