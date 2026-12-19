@@ -26,6 +26,7 @@ members = [
     "beam/io/file",
     "beam/io/gcp",
     "beam/io/gcp/core",
+    "beam/io/gcp/googleapis",
     "beam/io/managed",
     "beam/io/arrow",
     "beam/io/parquet",
