@@ -27,4 +27,9 @@ use std::collections::HashMap;
 /// keep the standard `HashMap` and foldhash stays out of the SDK's semver surface.
 pub(crate) type FastHashMap<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
 
+pub use crate::coders::display::ElementFormatter;
+#[doc(hidden)]
+pub use crate::coders::row::{encoding_order, skip_field_value};
 pub use crate::metrics::context::MetricsContainer;
+#[doc(hidden)]
+pub use crate::schema::logical::minimal_twos_complement;
