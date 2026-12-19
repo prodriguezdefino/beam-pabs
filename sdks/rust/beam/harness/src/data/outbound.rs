@@ -30,6 +30,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tracing::warn;
 
+use beam::runtime::block_on_io;
 use beam_model::fn_execution::{
     Elements, elements::Data as ElementData, elements::Timers as ElementTimers,
 };
@@ -120,85 +121,100 @@ impl Senders {
     }
 }
 
-struct SinkBuffer {
-    id: String,
-    sender: usize,
-    buf: Vec<u8>,
+/// Identifies an outbound buffer (data sink or timer family) and builds its wire chunks.
+trait ChunkKey: Sized {
+    type Chunk;
+
+    fn build(&self, instruction_id: &str, bytes: Vec<u8>, is_last: bool) -> Self::Chunk;
+
+    fn into_end(self, instruction_id: &str) -> Self::Chunk;
 }
 
-impl SinkBuffer {
-    fn take_chunk(&mut self, instruction_id: &str) -> Option<ElementData> {
-        if self.buf.is_empty() {
-            return None;
-        }
-        // gRPC takes ownership of the bytes; allocate matching capacity to avoid regrowing.
-        let capacity = self.buf.len();
-        Some(ElementData {
+impl ChunkKey for String {
+    type Chunk = ElementData;
+
+    fn build(&self, instruction_id: &str, data: Vec<u8>, is_last: bool) -> ElementData {
+        ElementData {
             instruction_id: instruction_id.to_string(),
-            transform_id: self.id.clone(),
-            data: mem::replace(&mut self.buf, Vec::with_capacity(capacity)),
-            is_last: false,
-        })
+            transform_id: self.clone(),
+            data,
+            is_last,
+        }
     }
 
-    fn into_final_chunks(self, instruction_id: &str) -> impl Iterator<Item = ElementData> {
-        let rest = (!self.buf.is_empty()).then(|| ElementData {
+    fn into_end(self, instruction_id: &str) -> ElementData {
+        ElementData {
             instruction_id: instruction_id.to_string(),
-            transform_id: self.id.clone(),
-            data: self.buf,
-            is_last: false,
-        });
-        let end = ElementData {
-            instruction_id: instruction_id.to_string(),
-            transform_id: self.id,
+            transform_id: self,
             data: Vec::new(),
             is_last: true,
-        };
-        rest.into_iter().chain([end])
+        }
     }
 }
 
-struct TimerBuffer {
+struct TimerKey {
     transform_id: String,
     family_id: String,
-    sender: usize,
-    buf: Vec<u8>,
 }
 
-impl TimerBuffer {
-    fn take_chunk(&mut self, instruction_id: &str) -> Option<ElementTimers> {
-        if self.buf.is_empty() {
-            return None;
-        }
-        // gRPC takes ownership of the bytes; allocate matching capacity to avoid regrowing.
-        let capacity = self.buf.len();
-        Some(ElementTimers {
+impl ChunkKey for TimerKey {
+    type Chunk = ElementTimers;
+
+    fn build(&self, instruction_id: &str, timers: Vec<u8>, is_last: bool) -> ElementTimers {
+        ElementTimers {
             instruction_id: instruction_id.to_string(),
             transform_id: self.transform_id.clone(),
             timer_family_id: self.family_id.clone(),
-            timers: mem::replace(&mut self.buf, Vec::with_capacity(capacity)),
-            is_last: false,
-        })
+            timers,
+            is_last,
+        }
     }
 
-    fn into_final_chunks(self, instruction_id: &str) -> impl Iterator<Item = ElementTimers> {
-        let rest = (!self.buf.is_empty()).then(|| ElementTimers {
-            instruction_id: instruction_id.to_string(),
-            transform_id: self.transform_id.clone(),
-            timer_family_id: self.family_id.clone(),
-            timers: self.buf,
-            is_last: false,
-        });
-        let end = ElementTimers {
+    fn into_end(self, instruction_id: &str) -> ElementTimers {
+        ElementTimers {
             instruction_id: instruction_id.to_string(),
             transform_id: self.transform_id,
             timer_family_id: self.family_id,
             timers: Vec::new(),
             is_last: true,
-        };
+        }
+    }
+}
+
+struct ChunkBuffer<K> {
+    key: K,
+    sender: usize,
+    buf: Vec<u8>,
+}
+
+impl<K: ChunkKey> ChunkBuffer<K> {
+    fn new(key: K, sender: usize) -> Self {
+        Self {
+            key,
+            sender,
+            buf: Vec::new(),
+        }
+    }
+
+    fn take_chunk(&mut self, instruction_id: &str) -> Option<K::Chunk> {
+        if self.buf.is_empty() {
+            return None;
+        }
+        // gRPC takes ownership of the bytes; allocate matching capacity to avoid regrowing.
+        let capacity = self.buf.len();
+        let bytes = mem::replace(&mut self.buf, Vec::with_capacity(capacity));
+        Some(self.key.build(instruction_id, bytes, false))
+    }
+
+    fn into_final_chunks(self, instruction_id: &str) -> impl Iterator<Item = K::Chunk> {
+        let rest = (!self.buf.is_empty()).then(|| self.key.build(instruction_id, self.buf, false));
+        let end = self.key.into_end(instruction_id);
         rest.into_iter().chain([end])
     }
 }
+
+type SinkBuffer = ChunkBuffer<String>;
+type TimerBuffer = ChunkBuffer<TimerKey>;
 
 fn is_non_empty(elements: &Elements) -> bool {
     !elements.data.is_empty() || !elements.timers.is_empty()
@@ -282,24 +298,6 @@ pub struct Outbound {
 }
 
 impl Outbound {
-    pub(super) fn new<'a>(
-        sender: mpsc::Sender<Elements>,
-        inbound_limit: Arc<InboundLimit>,
-        instruction_id: &str,
-        sink_ids: impl IntoIterator<Item = &'a str>,
-        timer_families: impl IntoIterator<Item = (&'a str, &'a str)>,
-        flush: FlushLimits,
-    ) -> Self {
-        Self::with_senders(
-            Senders::One(sender),
-            inbound_limit,
-            instruction_id,
-            sink_ids.into_iter().map(|id| (id, 0)),
-            timer_families.into_iter().map(|(t, f)| (t, f, 0)),
-            flush,
-        )
-    }
-
     pub(super) fn with_senders<'a>(
         senders: Senders,
         inbound_limit: Arc<InboundLimit>,
@@ -315,19 +313,18 @@ impl Outbound {
             instruction_id: instruction_id.to_string(),
             sinks: sinks
                 .into_iter()
-                .map(|(id, sender)| SinkBuffer {
-                    id: id.to_string(),
-                    sender,
-                    buf: Vec::new(),
-                })
+                .map(|(id, sender)| ChunkBuffer::new(id.to_string(), sender))
                 .collect(),
             timers: timers
                 .into_iter()
-                .map(|(t, f, sender)| TimerBuffer {
-                    transform_id: t.to_string(),
-                    family_id: f.to_string(),
-                    sender,
-                    buf: Vec::new(),
+                .map(|(t, f, sender)| {
+                    ChunkBuffer::new(
+                        TimerKey {
+                            transform_id: t.to_string(),
+                            family_id: f.to_string(),
+                        },
+                        sender,
+                    )
                 })
                 .collect(),
             buffered: 0,
@@ -346,16 +343,16 @@ impl Outbound {
     }
 
     /// Appends one timer to the buffer of timer family `family` through `write`. `family` is
-    /// the index of the family in the families given to [`DataManager::outbound`]. Fails if
+    /// the index of the family in the families given to [`DataManager::outbound_routed`]. Fails if
     /// `family` is unknown.
     ///
-    /// [`DataManager::outbound`]: super::DataManager::outbound
+    /// [`DataManager::outbound_routed`]: super::DataManager::outbound_routed
     pub fn write_timer(
         &mut self,
         family: usize,
         write: impl FnOnce(&mut Vec<u8>) -> io::Result<()>,
     ) -> Result<(), DataError> {
-        let Some(TimerBuffer { buf, .. }) = self.timers.get_mut(family) else {
+        let Some(ChunkBuffer { buf, .. }) = self.timers.get_mut(family) else {
             return Err(DataError::UnknownTimerFamily(family));
         };
         let before = buf.len();
@@ -376,7 +373,7 @@ impl Outbound {
         sink: usize,
         write: impl FnOnce(&mut Vec<u8>) -> io::Result<()>,
     ) -> Result<(), DataError> {
-        let Some(SinkBuffer { buf, .. }) = self.sinks.get_mut(sink) else {
+        let Some(ChunkBuffer { buf, .. }) = self.sinks.get_mut(sink) else {
             return Err(DataError::UnknownSink(sink));
         };
         let before = buf.len();
@@ -385,11 +382,42 @@ impl Outbound {
         self.record_written(added)
     }
 
+    /// Appends `count` elements to `sink`'s buffer through `write_one`, flushing whenever the
+    /// buffered bytes reach [`FlushLimits`]. Fails if `sink` is unknown.
+    ///
+    /// On a `write_one` error, truncates partial bytes appended for that element before
+    /// returning; earlier elements in the batch stay buffered or flushed.
+    pub(crate) fn write_batch<E>(
+        &mut self,
+        sink: usize,
+        count: usize,
+        mut write_one: impl FnMut(usize, &mut Vec<u8>) -> Result<(), E>,
+    ) -> Result<Result<(), E>, DataError> {
+        if sink >= self.sinks.len() {
+            return Err(DataError::UnknownSink(sink));
+        }
+        if count == 0 {
+            return Ok(Ok(()));
+        }
+        for index in 0..count {
+            let buf = &mut self.sinks[sink].buf;
+            let before = buf.len();
+            if let Err(err) = write_one(index, buf) {
+                buf.truncate(before);
+                return Ok(Err(err));
+            }
+            let added = buf.len() - before;
+            self.record_written(added)?;
+        }
+        Ok(Ok(()))
+    }
+
     /// Updates buffered byte tracking after `added` bytes and flushes when the byte or time
     /// limit is reached.
     fn record_written(&mut self, added: usize) -> Result<(), DataError> {
-        let expired = self.time_until_flush().is_some_and(|left| left.is_zero());
-        if added > 0 && self.buffered == 0 {
+        let has_time_limit = self.flush.time.is_some();
+        let expired = has_time_limit && self.time_until_flush().is_some_and(|left| left.is_zero());
+        if added > 0 && self.buffered == 0 && has_time_limit {
             self.oldest_buffered = Some(Instant::now());
         }
         self.buffered += added;
@@ -595,39 +623,10 @@ impl Outbound {
         }
     }
 
-    /// Blocks the element path until every pending message is queued. The writer runs on a
-    /// bundle thread, outside the async tasks, so it can block.
+    /// Blocks the element path on [`Self::drain`]. The writer runs on a bundle thread,
+    /// outside the async tasks, so it can block.
     fn block_on_pending(&mut self) -> Result<(), DataError> {
-        let Self {
-            senders, pending, ..
-        } = self;
-        match pending {
-            Pending::One(queue) if queue.is_empty() => Ok(()),
-            Pending::One(queue) => {
-                let sender = senders.get(0).ok_or(DataError::ChannelClosed)?;
-                queue.drain(..).try_for_each(|elements| {
-                    sender
-                        .blocking_send(elements)
-                        .map_err(|_| DataError::ChannelClosed)
-                })
-            }
-            Pending::Many(queues) => {
-                queues
-                    .iter_mut()
-                    .enumerate()
-                    .try_for_each(|(sender_idx, queue)| {
-                        if queue.is_empty() {
-                            return Ok(());
-                        }
-                        let sender = senders.get(sender_idx).ok_or(DataError::ChannelClosed)?;
-                        queue.drain(..).try_for_each(|elements| {
-                            sender
-                                .blocking_send(elements)
-                                .map_err(|_| DataError::ChannelClosed)
-                        })
-                    })
-            }
-        }
+        block_on_io(self.drain())?
     }
 }
 

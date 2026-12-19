@@ -26,10 +26,10 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use beam_harness::data::{DataManager, OUTBOUND_FLUSH_BYTES, Outbound};
-use beam_model::fn_execution::Elements;
+use beam_harness::data::{INBOUND_QUEUE_CHUNKS, OUTBOUND_FLUSH_BYTES, Outbound};
+use beam_model::fn_execution::{Elements, elements};
 
-use crate::common::within;
+use crate::common::{default_outbound, open_data_manager, reserve_inbound, within};
 
 /// Must equal `OUTBOUND_PENDING_MESSAGES` in `src/data/outbound.rs`.
 const PENDING_MESSAGES: usize = 64;
@@ -106,9 +106,9 @@ async fn outbound_flushes_at_a_megabyte_and_not_before() {
     ];
     for (case, writes, expected) in cases {
         let (tx, mut rx) = mpsc::channel(16);
-        let dm = DataManager::new(tx);
-        let mut out = dm.outbound(
-            "",
+        let dm = open_data_manager(tx).await;
+        let mut out = default_outbound(
+            &dm,
             INSTRUCTION,
             ["sink_a", "sink_b"],
             iter::empty::<(&str, &str)>(),
@@ -125,9 +125,9 @@ async fn outbound_flushes_at_a_megabyte_and_not_before() {
 
     // A full megabyte goes out as one chunk, for the written sink only.
     let (tx, mut rx) = mpsc::channel(16);
-    let dm = DataManager::new(tx);
-    let mut out = dm.outbound(
-        "",
+    let dm = open_data_manager(tx).await;
+    let mut out = default_outbound(
+        &dm,
         INSTRUCTION,
         ["sink_a", "sink_b", "sink_c"],
         iter::empty::<(&str, &str)>(),
@@ -144,8 +144,8 @@ async fn outbound_flushes_at_a_megabyte_and_not_before() {
 #[tokio::test]
 async fn drain_sends_held_messages_in_order() {
     let (tx, mut rx) = mpsc::channel(1);
-    let dm = DataManager::new(tx);
-    let mut out = dm.outbound("", INSTRUCTION, ["sink"], iter::empty::<(&str, &str)>());
+    let dm = open_data_manager(tx).await;
+    let mut out = default_outbound(&dm, INSTRUCTION, ["sink"], iter::empty::<(&str, &str)>());
     // One message fills the queue and the others stay within the limit of held messages.
     let messages = 1 + PENDING_MESSAGES;
 
@@ -190,8 +190,8 @@ async fn drain_sends_held_messages_in_order() {
 #[tokio::test]
 async fn a_flush_queues_held_messages_first_when_the_queue_has_room() {
     let (tx, mut rx) = mpsc::channel(2);
-    let dm = DataManager::new(tx);
-    let mut out = dm.outbound("", INSTRUCTION, ["sink"], iter::empty::<(&str, &str)>());
+    let dm = open_data_manager(tx).await;
+    let mut out = default_outbound(&dm, INSTRUCTION, ["sink"], iter::empty::<(&str, &str)>());
     let message = |i: u8| vec![("sink".to_string(), OUTBOUND_FLUSH_BYTES, vec![i], false)];
     let next = |rx: &mut mpsc::Receiver<Elements>| {
         summarise(&[rx.try_recv().expect("a queued message")]).remove(0)
@@ -221,7 +221,7 @@ async fn a_flush_queues_held_messages_first_when_the_queue_has_room() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_outbound_queue_holds_64_messages_then_blocks_the_writer() {
     let (tx, mut rx) = mpsc::channel(1);
-    let dm = DataManager::new(tx);
+    let dm = open_data_manager(tx).await;
     // One message fills the queue, then 64 are held, then one more blocks.
     let messages = 1 + PENDING_MESSAGES + 1;
     let written = Arc::new(AtomicUsize::new(0));
@@ -231,7 +231,8 @@ async fn a_full_outbound_queue_holds_64_messages_then_blocks_the_writer() {
     let writer = tokio::task::spawn_blocking({
         let written = Arc::clone(&written);
         move || {
-            let mut out = dm.outbound("", INSTRUCTION, ["sink"], iter::empty::<(&str, &str)>());
+            let mut out =
+                default_outbound(&dm, INSTRUCTION, ["sink"], iter::empty::<(&str, &str)>());
             let mut pending = Vec::new();
             for i in 0..messages {
                 write(&mut out, 0, OUTBOUND_FLUSH_BYTES, i as u8);
@@ -288,4 +289,108 @@ async fn a_full_outbound_queue_holds_64_messages_then_blocks_the_writer() {
         .chain([vec![("sink".to_string(), 0, Vec::new(), true)]])
         .collect();
     assert_eq!(summarise(&received), expected);
+}
+
+/// A bundle thread is a plain thread that holds only an enter guard of the runtime. On a full
+/// queue with 64 held messages, its next write blocks and does not panic.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_with_only_an_enter_guard_blocks_on_a_full_outbound_queue() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let dm = open_data_manager(tx).await;
+    let messages = 1 + PENDING_MESSAGES + 1;
+    let written = Arc::new(AtomicUsize::new(0));
+
+    let runtime = tokio::runtime::Handle::current();
+    let writer = std::thread::spawn({
+        let written = Arc::clone(&written);
+        move || {
+            let _runtime = runtime.enter();
+            let mut out =
+                default_outbound(&dm, INSTRUCTION, ["sink"], iter::empty::<(&str, &str)>());
+            for i in 0..messages {
+                write(&mut out, 0, OUTBOUND_FLUSH_BYTES, i as u8);
+                written.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+
+    within("the writer to hold 64 messages", async {
+        while written.load(Ordering::SeqCst) < messages - 1 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(written.load(Ordering::SeqCst), messages - 1);
+    assert!(
+        !writer.is_finished(),
+        "the writer waits in the 66th write; a panic ends the thread"
+    );
+
+    for _ in 0..messages {
+        within("the next message", rx.recv())
+            .await
+            .expect("the writer keeps the channel open");
+    }
+    within("the writer to end", async {
+        while !writer.is_finished() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    writer.join().expect("the writer does not panic");
+    assert_eq!(written.load(Ordering::SeqCst), messages);
+}
+
+/// While a write waits on a full outbound queue, the inbound limit grows: the stream takes
+/// more chunks for a bundle that does not read than the base limit holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_that_waits_on_a_full_outbound_queue_raises_the_inbound_limit() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let dm = open_data_manager(tx).await;
+    let _unread = reserve_inbound(&dm, INSTRUCTION, false);
+    let messages = 1 + PENDING_MESSAGES + 1;
+
+    let runtime = tokio::runtime::Handle::current();
+    let writer = std::thread::spawn({
+        let dm = dm.clone();
+        move || {
+            let _runtime = runtime.enter();
+            let mut out =
+                default_outbound(&dm, INSTRUCTION, ["sink"], iter::empty::<(&str, &str)>());
+            for i in 0..messages {
+                write(&mut out, 0, OUTBOUND_FLUSH_BYTES, i as u8);
+            }
+        }
+    });
+
+    // At the base limit, the stream waits before the last of these chunks.
+    within("the input above the base limit", async {
+        for _ in 0..=2 * INBOUND_QUEUE_CHUNKS {
+            dm.handle_inbound_elements(Elements {
+                data: vec![elements::Data {
+                    instruction_id: INSTRUCTION.to_string(),
+                    transform_id: "source".to_string(),
+                    data: vec![0],
+                    is_last: false,
+                }],
+                timers: Vec::new(),
+            })
+            .await;
+        }
+    })
+    .await;
+
+    for _ in 0..messages {
+        within("the next message", rx.recv())
+            .await
+            .expect("the writer keeps the channel open");
+    }
+    within("the writer to end", async {
+        while !writer.is_finished() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    writer.join().expect("the writer does not panic");
 }
