@@ -42,7 +42,7 @@ use syn::{DeriveInput, parse_macro_input};
 ///
 /// # Container attributes
 ///
-/// - `#[beam(id = "...")]` — sets the schema id.
+/// - `#[beam(id = "...")]` — sets the schema id (must be an RFC 4122 UUID for portable runners).
 /// - `#[beam(crate = "...")]` — path to the Beam crate; defaults to `::beam`.
 ///
 /// # Field attributes
