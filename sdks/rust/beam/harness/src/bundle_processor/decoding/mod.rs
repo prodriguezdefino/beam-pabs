@@ -19,20 +19,27 @@
 
 //! Decodes inbound bundle data and its windowed-value framing.
 
+mod partial;
+
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read};
+use std::mem;
 use std::sync::Arc;
 
-use super::BundleError;
 use beam::coders::{
-    RowCoder, SkipPlan, URN_LENGTH_PREFIX, URN_PARAM_WINDOWED_VALUE, URN_ROW, URN_WINDOWED_VALUE,
+    SkipPlan, URN_LENGTH_PREFIX, URN_PARAM_WINDOWED_VALUE, URN_ROW, URN_WINDOWED_VALUE,
     VarIntCoder, WindowedHeader, add_nested_row_length_prefixes, coder_urn,
     has_nested_row_length_prefix, read_length_prefixed_slice, skip_pane_info,
     strip_nested_row_length_prefixes,
 };
 use beam::schema::Schema;
 use beam_model::pipeline::Coder;
+
+use super::BundleError;
+use partial::{PartialElement, PartialStep};
+
+pub(super) use partial::StreamCarry;
 
 /// The most bytes of a varint that encodes a 64-bit value.
 const MAX_VARINT_LEN: usize = 10;
@@ -41,6 +48,23 @@ const MAX_VARINT_LEN: usize = 10;
 pub(super) struct RawElement {
     pub(super) header: WindowedHeader,
     payload: Payload,
+}
+
+/// The complete elements of one chunk, joined to the bytes that the stream carried.
+pub(super) struct ChunkElements<'a> {
+    chunk: Cow<'a, [u8]>,
+    /// The offset of the next element in `chunk`.
+    pos: usize,
+    partial: Option<Box<PartialElement>>,
+    /// True when the unfinished element needs the next chunk.
+    need_more: bool,
+}
+
+impl ChunkElements<'_> {
+    /// The bytes that the payloads of the elements point into.
+    pub(super) fn chunk(&self) -> &[u8] {
+        &self.chunk
+    }
 }
 
 /// An element payload: a span of its source chunk, or bytes that decoding had to rewrite.
@@ -82,8 +106,8 @@ enum ElementFraming {
     /// The runner frames the element with a length prefix. `nested_rows` names the inner
     /// coder when the runner also puts length prefixes around nested rows.
     LengthPrefixed { nested_rows: Option<String> },
-    /// A row with no length prefix. Its schema gives its length.
-    Row(Arc<Schema>),
+    /// A row with no length prefix. `plan` skips complete rows and resumes split rows.
+    Row { plan: SkipPlan },
     /// The SDK walks the element coder to find the payload length.
     Walked {
         coder_id: String,
@@ -159,11 +183,122 @@ impl PortFraming {
         }
     }
 
+    /// Starts the decode of the next chunk of a stream, after the bytes that `carry` holds.
+    pub(super) fn open_chunk<'a>(
+        &self,
+        carry: &mut StreamCarry,
+        bytes: Cow<'a, [u8]>,
+    ) -> ChunkElements<'a> {
+        let partial = carry.partial.take();
+        let chunk = if carry.bytes.is_empty() {
+            bytes
+        } else {
+            let mut joined = mem::take(&mut carry.bytes);
+            joined.extend_from_slice(&bytes);
+            Cow::Owned(joined)
+        };
+        ChunkElements {
+            chunk,
+            pos: 0,
+            partial,
+            need_more: false,
+        }
+    }
+
+    /// Returns the next complete element of the chunk, or `None` when the chunk has no more.
+    pub(super) fn next_element(
+        &self,
+        elements: &mut ChunkElements<'_>,
+    ) -> Result<Option<RawElement>, BundleError> {
+        if let Some(mut partial) = elements.partial.take() {
+            return match self.resume_partial(&mut partial, &elements.chunk)? {
+                PartialStep::Complete { element, end } => {
+                    elements.pos = end;
+                    Ok(Some(element))
+                }
+                PartialStep::NeedMore => {
+                    elements.partial = Some(partial);
+                    elements.need_more = true;
+                    Ok(None)
+                }
+            };
+        }
+        if elements.need_more {
+            return Ok(None);
+        }
+        let chunk: &[u8] = &elements.chunk;
+        let mut cursor = chunk.get(elements.pos..).unwrap_or_default();
+        let element = self.decode_next(&mut cursor, chunk)?;
+        elements.pos = chunk.len() - cursor.len();
+        Ok(element)
+    }
+
+    /// Keeps the bytes after the last complete element of the chunk in `carry`. With `resume`,
+    /// also keeps the decode state of the unfinished element, so the next chunk continues it.
+    pub(super) fn close_chunk(
+        &self,
+        carry: &mut StreamCarry,
+        elements: ChunkElements<'_>,
+        resume: bool,
+    ) -> Result<(), BundleError> {
+        let ChunkElements {
+            chunk,
+            pos,
+            partial,
+            need_more,
+        } = elements;
+        if need_more {
+            carry.bytes = chunk.into_owned();
+            carry.partial = partial;
+            return Ok(());
+        }
+        if pos >= chunk.len() {
+            return Ok(());
+        }
+        carry.bytes = match chunk {
+            Cow::Owned(mut bytes) => {
+                bytes.drain(..pos);
+                bytes
+            }
+            Cow::Borrowed(bytes) => bytes.get(pos..).unwrap_or_default().to_vec(),
+        };
+        if resume {
+            carry.partial = Some(Box::new(self.begin_partial(&carry.bytes)?));
+        }
+        Ok(())
+    }
+
+    /// Decodes a sequence of chunks with the loop of the bundle read path, and passes each
+    /// element's header and payload to `on_element`. Fails if bytes remain after the last
+    /// chunk. It exists for the `data_plane` benchmark, which cannot run a bundle.
+    #[doc(hidden)]
+    pub fn decode_chunks(
+        &self,
+        chunks: impl IntoIterator<Item = impl AsRef<[u8]>>,
+        mut on_element: impl FnMut(&WindowedHeader, &[u8]),
+    ) -> Result<(), BundleError> {
+        let mut carry = StreamCarry::default();
+        for bytes in chunks {
+            let mut elements = self.open_chunk(&mut carry, Cow::Borrowed(bytes.as_ref()));
+            while let Some(element) = self.next_element(&mut elements)? {
+                on_element(&element.header, element.payload(elements.chunk()));
+            }
+            self.close_chunk(&mut carry, elements, true)?;
+        }
+        if !carry.bytes().is_empty() {
+            return Err(BundleError::Coder(format!(
+                "Stream ended with {} trailing unconsumed bytes",
+                carry.bytes().len()
+            )));
+        }
+        Ok(())
+    }
+
     /// Rewrites the `[header][payload]` bytes of a `BundleApplication`, in the SDK encoding,
     /// into the wire encoding of this port. Adds the length prefixes that the runner expects.
     pub fn reframe(&self, element: Vec<u8>) -> Result<Vec<u8>, BundleError> {
         let (root_prefix, nested_rows) = match &self.element {
-            ElementFraming::Row(_)
+            ElementFraming::Row { .. }
             | ElementFraming::Walked {
                 nested_rows: false, ..
             } => return Ok(element),
@@ -231,8 +366,8 @@ impl PortFraming {
                     None => Ok(Payload::Span(end - slice.len(), end)),
                 }
             }
-            ElementFraming::Row(schema) => {
-                RowCoder::skip_row(schema, cursor)?;
+            ElementFraming::Row { plan } => {
+                plan.skip(cursor, true)?;
                 Ok(Payload::Span(start, offset(data, cursor)))
             }
             ElementFraming::Walked {
@@ -285,7 +420,9 @@ fn element_framing(
         // A row coder with no schema cannot measure its rows: the walk takes the rest of
         // the chunk.
         Some(URN_ROW) if !payload.is_empty() => Schema::from_proto_bytes(payload)
-            .map(|schema| ElementFraming::Row(Arc::new(schema)))
+            .map(|schema| ElementFraming::Row {
+                plan: SkipPlan::for_row(&schema),
+            })
             .map_err(|e| {
                 BundleError::Coder(format!("Row coder '{coder_id}' has no valid schema: {e}"))
             }),

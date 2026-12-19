@@ -24,8 +24,9 @@ use std::sync::Arc;
 
 use super::RowCoder;
 use super::plan::{ResolvedType, resolve_type};
+use crate::coders::iterable::skip_iterable_io;
 use crate::coders::standard::{VarIntCoder, read_be_i32, read_presence, take_bytes};
-use crate::coders::traversal::{skip_iterable_elements, skip_length_prefixed};
+use crate::coders::traversal::skip_length_prefixed;
 use crate::schema::{AtomicType, FieldType, Schema};
 
 /// Wire primitive that encodes one row field value, after resolving logical types.
@@ -70,7 +71,7 @@ pub fn skip_field_value(field_type: &FieldType, cursor: &mut &[u8]) -> io::Resul
             skip_length_prefixed(cursor)
         }
         FieldWire::Iterable(elem) => {
-            skip_iterable_elements(cursor, |cursor| skip_container_element(elem, cursor))
+            skip_iterable_io(cursor, |cursor| skip_container_element(elem, cursor))
         }
         FieldWire::Map(key, value) => {
             let count = read_be_i32(cursor)?;
