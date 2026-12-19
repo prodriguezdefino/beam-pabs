@@ -52,7 +52,9 @@ managed = ["dep:beam_io_managed", "external"]
 arrow = ["dep:beam_io_arrow"]
 parquet = ["dep:beam_io_parquet", "arrow", "io-file"]
 avro = ["dep:beam_io_avro", "arrow", "io-file"]
+proto = ["dep:beam_io_proto"]
 json = ["dep:beam_io_json"]
+kafka = ["dep:beam_io_kafka", "avro", "json", "proto"]
 tfrecord = ["dep:beam_io_tfrecord", "io-file"]
 derive = ["beam_core/derive"]
 ml = ["dep:beam_ml"]
@@ -89,7 +91,9 @@ beam_expansion = { workspace = true, optional = true }
 beam_io_arrow = { workspace = true, optional = true }
 beam_io_parquet = { workspace = true, optional = true }
 beam_io_avro = { workspace = true, optional = true }
+beam_io_proto = { workspace = true, optional = true }
 beam_io_json = { workspace = true, optional = true }
+beam_io_kafka = { workspace = true, optional = true }
 beam_io_tfrecord = { workspace = true, optional = true }
 beam_runner_portable = { workspace = true, optional = true }
 beam_runner_prism = { workspace = true, optional = true }
