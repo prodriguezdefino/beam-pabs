@@ -87,7 +87,7 @@ pub mod io {
     /// Beam schema and `Row` bridge to Apache Arrow.
     #[cfg(feature = "arrow")]
     pub use beam_io_arrow as arrow;
-    #[cfg(any(feature = "gcp-gcs", feature = "gcp-bigtable", feature = "gcp-pubsub"))]
+    #[cfg(any(feature = "gcp-gcs", feature = "gcp-bigquery", feature = "gcp-bigtable", feature = "gcp-pubsub"))]
     pub use beam_io_gcp as gcp;
     /// Managed I/O: `beam::io::managed::ManagedRead::new(managed::ICEBERG)`.
     #[cfg(feature = "managed")]
@@ -139,7 +139,7 @@ mod link {
     #[cfg(feature = "io-file")]
     pub(crate) use beam_io_file as _;
 
-    #[cfg(any(feature = "gcp-gcs", feature = "gcp-bigtable", feature = "gcp-pubsub"))]
+    #[cfg(any(feature = "gcp-gcs", feature = "gcp-bigquery", feature = "gcp-bigtable", feature = "gcp-pubsub"))]
     pub(crate) use beam_io_gcp as _;
 
     #[cfg(feature = "harness")]
