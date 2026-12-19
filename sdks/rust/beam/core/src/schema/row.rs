@@ -103,6 +103,21 @@ impl fmt::Display for FieldValue {
     }
 }
 
+/// A row as the input of a `DoFn`: raw row coder bytes or a decoded [`Row`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum RowElement {
+    /// The `beam:coder:row:v1` bytes of one row.
+    Encoded(Vec<u8>),
+    /// A decoded [`Row`].
+    Row(Row),
+}
+
+impl From<Row> for RowElement {
+    fn from(row: Row) -> Self {
+        Self::Row(row)
+    }
+}
+
 /// A structured row that follows its Beam [`Schema`].
 ///
 /// Typed getters (`get_string`, `get_i64`, and siblings) read logical fields through their

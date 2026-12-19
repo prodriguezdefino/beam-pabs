@@ -50,11 +50,7 @@ fn write_null_row_header(num_fields: usize, is_null: impl Fn(usize) -> bool, wri
 
 /// Writes the field count and the null bitmask. `is_null` gives the flag at a wire position.
 /// With no null field, the bitmask is empty.
-pub(crate) fn write_row_header(
-    num_fields: usize,
-    is_null: impl Fn(usize) -> bool,
-    writer: &mut Vec<u8>,
-) {
+pub fn write_row_header(num_fields: usize, is_null: impl Fn(usize) -> bool, writer: &mut Vec<u8>) {
     if (0..num_fields).any(&is_null) {
         write_null_row_header(num_fields, is_null, writer);
     } else {
@@ -64,7 +60,7 @@ pub(crate) fn write_row_header(
 
 /// Reads the field count and borrows the null bitmask. Returns an error if the field count
 /// is not `expected_fields`.
-pub(crate) fn read_row_header<'a>(
+pub fn read_row_header<'a>(
     expected_fields: usize,
     reader: &mut &'a [u8],
 ) -> Result<&'a [u8], CoderError> {
@@ -88,7 +84,7 @@ pub(crate) fn read_row_header<'a>(
 /// Returns true when wire `position` is marked null in `null_bits`. A bitmask shorter than
 /// the field count marks the missing positions as not null.
 #[inline]
-pub(crate) fn bit_is_null(null_bits: &[u8], position: usize) -> bool {
+pub fn bit_is_null(null_bits: &[u8], position: usize) -> bool {
     null_bits
         .get(position / 8)
         .is_some_and(|byte| byte & (1 << (position % 8)) != 0)

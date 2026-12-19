@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use beam_core::coders::{Coder, CoderError, Context, RowCoder};
+use beam_core::coders::{Coder, CoderError, Context, DefaultCoder, RowCoder};
 use beam_core::schema::{FieldType, FieldValue, Row, Schema};
 
 #[test]
@@ -220,6 +220,35 @@ fn test_row_decode_with_schema_and_without() {
     );
 }
 
+#[derive(Debug, PartialEq, beam_core::schema::BeamRow)]
+#[beam(crate = "beam_core")]
+struct Article {
+    title: String,
+    views: i64,
+}
+
+#[test]
+fn a_struct_coder_writes_the_row_encoding_of_the_struct() {
+    use beam_core::coders::RowStructCoder;
+    use beam_core::schema::BeamRow;
+
+    let article = Article {
+        title: "Rust".to_string(),
+        views: 42,
+    };
+    let mut expected = Vec::new();
+    RowCoder::encode_row(&article.to_row().unwrap(), &mut expected).unwrap();
+
+    let coder = RowStructCoder::<Article>::new();
+    let mut buf = Vec::new();
+    coder.encode(&article, &mut buf, Context::Nested).unwrap();
+    assert_eq!(buf, expected);
+    assert_eq!(
+        coder.decode(&mut buf.as_slice(), Context::Nested).unwrap(),
+        article
+    );
+}
+
 fn two_field_schema() -> Arc<Schema> {
     Arc::new(
         Schema::builder()
@@ -290,6 +319,21 @@ fn a_value_of_the_wrong_type_is_rejected_on_encode() {
         matches!(&err, CoderError::Format(msg) if msg.starts_with("Atomic type mismatch: expected Int64")),
         "{err:?}"
     );
+}
+
+#[test]
+fn row_element_at_the_end_of_a_pair_keeps_its_bytes() {
+    use beam_core::schema::{Field, RowElement};
+
+    let schema = Arc::new(Schema::new(vec![Field::new("name", FieldType::string())]));
+    let row = Row::new(schema, vec![Some(FieldValue::String("a".to_string()))]).unwrap();
+    let mut bytes = Vec::new();
+    RowCoder::encode_row(&row, &mut bytes).unwrap();
+    let pair = (b"route_key".to_vec(), RowElement::Encoded(bytes.clone()));
+    let wire = pair.encode().unwrap();
+    let mut cache = beam_core::coders::FieldMapCache::<(Vec<u8>, RowElement)>::new();
+    let decoded = cache.decode(&wire, None, None).unwrap();
+    assert_eq!(decoded, (b"route_key".to_vec(), RowElement::Encoded(bytes)));
 }
 
 #[test]

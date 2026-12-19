@@ -30,12 +30,14 @@
 //! [`encode_field_value`](encode::encode_field_value).
 
 mod decode;
+mod element;
 mod encode;
 pub(crate) mod header;
 mod plan;
 mod skip;
 
 pub(crate) use decode::decode_field_value;
+pub use element::{RowElementCoder, RowStructCoder};
 pub(crate) use encode::encode_field_value;
 pub(crate) use plan::RowPlan;
 pub use skip::skip_field_value;
@@ -74,6 +76,10 @@ impl RowCoder {
 
     pub fn schema(&self) -> Option<&Arc<Schema>> {
         self.schema.as_ref()
+    }
+
+    fn plan(&self) -> Option<&Arc<RowPlan>> {
+        self.plan.as_ref()
     }
 
     /// Encodes a row with the schema of the row.
