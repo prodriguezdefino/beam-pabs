@@ -41,6 +41,7 @@ use crate::windowing::is_globally_windowed;
 pub struct CombineGlobally<CF> {
     combine_fn: Arc<CF>,
     insert_default: bool,
+    fanout: usize,
 }
 
 impl<CF: CombineFn> CombineGlobally<CF> {
@@ -49,6 +50,7 @@ impl<CF: CombineFn> CombineGlobally<CF> {
         Self {
             combine_fn: Arc::new(combine_fn),
             insert_default: true,
+            fanout: 1,
         }
     }
 
@@ -60,6 +62,15 @@ impl<CF: CombineFn> CombineGlobally<CF> {
     /// no time for the default.
     pub fn without_defaults(mut self) -> Self {
         self.insert_default = false;
+        self
+    }
+
+    /// Splits the input across `fanout` intermediate shards before the final merge.
+    ///
+    /// Each bundle picks one shard in `0..fanout`, so the spread grows with the number of
+    /// bundles. Values `0` and `1` turn fanout off.
+    pub fn with_fanout(mut self, fanout: usize) -> Self {
+        self.fanout = fanout;
         self
     }
 }
@@ -114,14 +125,17 @@ where
     fn populate_display_data(&self, builder: &mut DisplayDataBuilder) {
         builder.add_text("transform", "CombineGlobally");
         builder.add_text("combine_fn", std::any::type_name::<CF>());
+        if self.fanout > 1 {
+            builder.add_integer("fanout", i64::try_from(self.fanout).unwrap_or(i64::MAX));
+        }
     }
 
     fn expand(self, input: &PCollection<CF::Input>) -> PCollection<CF::Output> {
         let pipeline = input.pipeline();
         let output = self.expand_steps(input);
 
-        // The composite carries the payload of its `CombinePerKey`, so a runner can see the
-        // global combine and its combine function.
+        // Single-stage global combines carry the payload of their `CombinePerKey`. A
+        // fanned-out combine leaves the outer spec unset so runners keep both stages.
         let payload = {
             let lock = pipeline.lock();
             let first = lock
@@ -134,9 +148,10 @@ where
                 .filter_map(|t| t.spec.as_ref())
                 .find(|spec| spec.urn == URN_COMBINE_PER_KEY)
                 .map(|spec| spec.payload.clone())
-                .unwrap_or_default()
         };
-        pipeline.record_composite_spec(URN_COMBINE_GLOBALLY, payload);
+        if let Some(payload) = payload {
+            pipeline.record_composite_spec(URN_COMBINE_GLOBALLY, payload);
+        }
         output
     }
 }
@@ -144,58 +159,69 @@ where
 impl<CF: CombineFn> CombineGlobally<CF> {
     /// Applies the steps of the combine.
     fn expand_steps(&self, input: &PCollection<CF::Input>) -> PCollection<CF::Output> {
-        let combined = input
-            .apply("KeyWithVoid", Map::new(|element: CF::Input| ((), element)))
-            .apply(
-                "Combine",
-                CombinePerKey::shared(Arc::clone(&self.combine_fn)),
-            )
-            .apply(
-                "ExtractValues",
-                Map::new(|(_key, val): ((), CF::Output)| val),
-            );
-
-        if !self.insert_default {
-            return combined;
-        }
-
-        // A default value only means something in the global window: a non-global window
-        // that nothing arrived in does not exist, so there is nowhere to put the default.
-        // The default branch reads the result as a side input in the global window. That
-        // side input is ready only when the input ends, so the input must be bounded.
-        // Both are configuration errors: record them and return the combined values.
-        let reason = if !is_globally_windowed(input) {
-            Some(
-                "a default value for an empty input needs the global window. Call \
-                 .without_defaults() to emit nothing for an empty window instead.",
-            )
-        } else if input.is_bounded() != IsBounded::Bounded {
-            Some(
-                "a default value for an empty input needs a bounded input. Call \
-                 .without_defaults() to emit only the combined values.",
-            )
-        } else {
-            None
-        };
-        if let Some(reason) = reason {
-            input.pipeline().record_invalid_construction(reason);
-            return combined;
-        }
-
-        // A DoFn on an empty input never runs, so read the result as a side input. The
-        // output keeps every pane of the combine, with its pane info. The default branch emits
-        // only for an empty input.
-        let view = combined.as_iter();
-        let default = input
-            .pipeline()
-            .apply("DefaultSeed", Create::new(vec![()]))
-            .apply(
-                "InjectDefault",
-                ParDo::new(InjectDefaultFn {
-                    combine_fn: Arc::clone(&self.combine_fn),
-                    view,
-                }),
-            );
-        Flatten::pcollections("WithDefault", &[&combined, &default])
+        let keyed = input.apply("KeyWithVoid", Map::new(|element: CF::Input| ((), element)));
+        combine_void_keyed(&keyed, &self.combine_fn, self.fanout, self.insert_default)
     }
+}
+
+/// Combines elements already keyed with `()`, extracts values, and injects the default when
+/// enabled.
+pub(crate) fn combine_void_keyed<CF: CombineFn>(
+    keyed: &PCollection<((), CF::Input)>,
+    combine_fn: &Arc<CF>,
+    fanout: usize,
+    insert_default: bool,
+) -> PCollection<CF::Output> {
+    let combined = keyed
+        .apply(
+            "Combine",
+            CombinePerKey::shared(Arc::clone(combine_fn)).with_hot_key_fanout(fanout),
+        )
+        .apply(
+            "ExtractValues",
+            Map::new(|(_key, val): ((), CF::Output)| val),
+        );
+
+    if !insert_default {
+        return combined;
+    }
+
+    // A default value only means something in the global window: a non-global window
+    // that nothing arrived in does not exist, so there is nowhere to put the default.
+    // The default branch reads the result as a side input in the global window. That
+    // side input is ready only when the input ends, so the input must be bounded.
+    // Both are configuration errors: record them and return the combined values.
+    let reason = if !is_globally_windowed(keyed) {
+        Some(
+            "a default value for an empty input needs the global window. Call \
+             .without_defaults() to emit nothing for an empty window instead.",
+        )
+    } else if keyed.is_bounded() != IsBounded::Bounded {
+        Some(
+            "a default value for an empty input needs a bounded input. Call \
+             .without_defaults() to emit only the combined values.",
+        )
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        keyed.pipeline().record_invalid_construction(reason);
+        return combined;
+    }
+
+    // A DoFn on an empty input never runs, so read the result as a side input. The
+    // output keeps every pane of the combine, with its pane info. The default branch emits
+    // only for an empty input.
+    let view = combined.as_iter();
+    let default = keyed
+        .pipeline()
+        .apply("DefaultSeed", Create::new(vec![()]))
+        .apply(
+            "InjectDefault",
+            ParDo::new(InjectDefaultFn {
+                combine_fn: Arc::clone(combine_fn),
+                view,
+            }),
+        );
+    Flatten::pcollections("WithDefault", &[&combined, &default])
 }
