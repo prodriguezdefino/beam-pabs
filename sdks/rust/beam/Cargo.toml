@@ -53,6 +53,17 @@ avro = ["dep:beam_io_avro", "arrow", "io-file"]
 json = ["dep:beam_io_json"]
 tfrecord = ["dep:beam_io_tfrecord", "io-file"]
 derive = ["beam_core/derive"]
+ml = ["dep:beam_ml"]
+ml-remote = ["ml", "beam_ml/remote"]
+ml-candle = ["ml", "beam_ml/candle"]
+ml-candle-cuda = ["ml", "beam_ml/candle-cuda"]
+ml-candle-metal = ["ml", "beam_ml/candle-metal"]
+ml-onnx = ["ml", "beam_ml/onnx"]
+ml-onnx-dynamic = ["ml", "beam_ml/onnx-dynamic"]
+ml-onnx-cuda = ["ml", "beam_ml/onnx-cuda"]
+ml-onnx-tensorrt = ["ml", "beam_ml/onnx-tensorrt"]
+ml-onnx-coreml = ["ml", "beam_ml/onnx-coreml"]
+ml-onnx-download = ["ml-onnx", "beam_ml/onnx-download-binaries"]
 external = ["dep:beam_external"]
 expansion = ["dep:beam_expansion"]
 harness = ["dep:beam_harness"]
@@ -69,6 +80,7 @@ beam_harness = { workspace = true, optional = true }
 beam_io_file = { workspace = true, optional = true }
 beam_io_gcp = { workspace = true, optional = true }
 beam_runner_dataflow = { workspace = true, optional = true }
+beam_ml = { workspace = true, optional = true }
 beam_io_managed = { workspace = true, optional = true }
 beam_external = { workspace = true, optional = true }
 beam_expansion = { workspace = true, optional = true }
