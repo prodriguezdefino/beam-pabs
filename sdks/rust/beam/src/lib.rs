@@ -46,6 +46,11 @@ pub use beam_fluent as fluent;
 #[cfg(feature = "testing")]
 pub use beam_testing as testing;
 
+pub mod io {
+    #[cfg(feature = "io-file")]
+    pub use beam_io_file as file;
+}
+
 pub mod runners {
     pub use beam_core::runners::*;
 
@@ -62,6 +67,8 @@ pub mod runners {
 /// to `beam::io::*`. This module forces the linker to retain the registration symbols
 /// from enabled feature crates.
 mod link {
+    #[cfg(feature = "io-file")]
+    pub(crate) use beam_io_file as _;
 
     #[cfg(feature = "harness")]
     pub(crate) use beam_harness as _;
@@ -76,13 +83,15 @@ mod link {
 /// All that an ordinary pipeline needs.
 ///
 /// Holds the core prelude (`apply` style: `pcoll.apply(Map::new(..))`),
-/// [`run`](beam_core::runners::run) and [`submit`](beam_core::runners::submit).
+/// [`textio`](beam_io_file::textio), [`run`](beam_core::runners::run) and [`submit`](beam_core::runners::submit).
 pub mod prelude {
     pub use beam_core::prelude::*;
 
     #[cfg(feature = "fluent")]
     pub use beam_fluent::prelude::*;
 
+    #[cfg(feature = "io-file")]
+    pub use beam_io_file::textio;
 
     pub use beam_core::runners::{run, submit};
 }
