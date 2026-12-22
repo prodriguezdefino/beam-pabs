@@ -62,11 +62,17 @@ pub use beam_model as model;
 #[cfg(feature = "fluent")]
 pub use beam_fluent as fluent;
 
+#[cfg(feature = "external")]
+pub use beam_external as external;
+
 /// Logging setup for pipeline binaries.
 #[cfg(feature = "harness")]
 pub mod logging {
     pub use beam_harness::logging::init_logging;
 }
+
+#[cfg(feature = "expansion")]
+pub use beam_expansion as expansion;
 
 #[cfg(feature = "testing")]
 pub use beam_testing as testing;
@@ -126,6 +132,8 @@ mod link {
     #[cfg(feature = "prism")]
     pub(crate) use beam_runner_prism as _;
 
+    #[cfg(feature = "expansion")]
+    pub(crate) use beam_expansion as _;
 }
 
 /// All that an ordinary pipeline needs, in both styles.

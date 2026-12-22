@@ -27,10 +27,7 @@ use async_trait::async_trait;
 use beam::internals::MAX_MESSAGE_BYTES;
 use beam_model::fn_execution::beam_fn_control_client::BeamFnControlClient;
 use beam_model::fn_execution::beam_fn_data_client::BeamFnDataClient;
-use beam_model::fn_execution::provision_service_client::ProvisionServiceClient;
-use beam_model::fn_execution::{
-    Elements, GetProvisionInfoRequest, InstructionRequest, InstructionResponse,
-};
+use beam_model::fn_execution::{Elements, InstructionRequest, InstructionResponse};
 use tokio::sync::mpsc;
 use tokio::time::sleep;
 use tokio_stream::StreamExt;
@@ -45,7 +42,7 @@ use crate::data::{
     DataError, DataManager, DataStreamConnector, FlushLimits, NamedStream, OUTBOUND_QUEUE_MESSAGES,
 };
 use crate::grpc::{self, attach_header, attach_worker_id};
-use crate::provisioning::RunnerCapabilities;
+use crate::provisioning::{RunnerCapabilities, fetch_provision_info};
 
 /// Maximum retry attempts when opening a `BeamFnData` stream while the runner starts up.
 const DATA_CONNECT_RETRIES: u32 = 20;
@@ -67,16 +64,7 @@ pub(super) async fn provision_endpoints(
     worker_id: &str,
 ) -> Result<Endpoints, WorkerError> {
     info!("Connecting to ProvisionService at '{provision_endpoint}'...");
-    let mut client = ProvisionServiceClient::new(grpc::channel(provision_endpoint).await?)
-        .max_decoding_message_size(MAX_MESSAGE_BYTES);
-    let mut request = Request::new(GetProvisionInfoRequest {});
-    attach_worker_id(&mut request, worker_id);
-    let info = client
-        .get_provision_info(request)
-        .await?
-        .into_inner()
-        .info
-        .ok_or(WorkerError::IncompleteProvisionInfo("empty provision info"))?;
+    let info = fetch_provision_info(provision_endpoint, Some(worker_id)).await?;
     let capabilities = RunnerCapabilities::from(&info);
     let control = info
         .control_endpoint

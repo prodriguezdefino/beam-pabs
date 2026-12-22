@@ -48,6 +48,11 @@ class RustTestTasks {
   private static final Set<String> NEXTEST_COMPATIBLE_FLAGS =
       Collections.unmodifiableSet(['--nocapture', '--exact', '--ignored', '--include-ignored', '--skip'] as Set)
 
+  /** Crates whose tests start a Java expansion service from a shadow JAR built in this repo. */
+  private static final Map<String, String> TEST_EXPANSION_SERVICE_JARS = [
+    'apache-beam-external': ':sdks:java:io:google-cloud-platform:expansion-service:shadowJar',
+  ]
+
   static void register(RustSdkBuild build) {
     registerTestWorkspace(build)
     registerTestDoctests(build)
@@ -238,6 +243,12 @@ class RustTestTasks {
       task.description = 'Run Rust unit and integration tests with cargo-nextest (falls back to cargo test)'
       task.usesService(build.cargoLock)
       task.mustRunAfter(PRE_TEST_TASKS)
+      TEST_EXPANSION_SERVICE_JARS.each { String pkg, String jar ->
+        if (build.workspace.crateDir.containsKey(pkg) &&
+            (build.selectedPkg == null || build.selectedPkg == pkg)) {
+          task.dependsOn(jar)
+        }
+      }
       task.outputs.upToDateWhen { false }
       task.doLast {
         build.validateScope()
