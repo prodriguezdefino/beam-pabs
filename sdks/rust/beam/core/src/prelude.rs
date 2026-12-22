@@ -42,7 +42,7 @@ pub use crate::schema::{BeamRow, Row, Schema};
 pub use crate::transforms::{
     BagState, MapState, MultimapState, OrderedListState, PTransform, SetState, ValueState,
 };
-pub use crate::values::{PBegin, PCollection, PCollectionList, PDone};
+pub use crate::values::{PBegin, PCollection, PCollectionList, PCollectionView, PDone};
 pub use crate::windowing::{
     AccumulationMode, BoundedWindow, FixedWindows, GlobalWindows, IntervalWindow, Sessions,
     SlidingWindows, Trigger, WindowFn,
