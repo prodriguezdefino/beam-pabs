@@ -59,34 +59,25 @@ pub(super) enum FailedStream {
     Instructions(Vec<String>),
 }
 
+#[derive(Default)]
 enum BindingState {
     /// Lazy-only manager before any instruction or managed stream is registered.
+    #[default]
     Empty,
     /// Every active instruction reads solely from this one managed stream instance (zero
     /// per-bundle map ops or allocations under the routing lock).
     Single(u64),
-    /// Active instructions span multiple streams, include unbound routes, or share the state
-    /// with a pre-opened default stream.
+    /// Active instructions span multiple streams or include unbound routes.
     PerInstruction(HashMap<String, InstructionStreams>),
 }
 
 /// Maps each active instruction to the managed stream instance ID(s) it reads from.
+#[derive(Default)]
 pub(super) struct StreamBindings {
     state: BindingState,
 }
 
 impl StreamBindings {
-    /// Uses the single-stream fast path when no pre-opened default stream exists.
-    pub(super) fn new(has_default_stream: bool) -> Self {
-        Self {
-            state: if has_default_stream {
-                BindingState::PerInstruction(HashMap::new())
-            } else {
-                BindingState::Empty
-            },
-        }
-    }
-
     /// Leaves the single-stream fast path so an unbound instruction is never falsely tied to
     /// a managed stream. `existing_ids` must list all instructions already present in routes.
     pub(super) fn note_unbound(&mut self, existing_ids: impl FnOnce() -> Vec<String>) {
