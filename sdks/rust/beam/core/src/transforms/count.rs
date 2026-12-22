@@ -21,8 +21,10 @@
 
 use std::hash::Hash;
 use std::marker::PhantomData;
+use std::sync::Arc;
 
-use super::{CombineGlobally, CombinePerKey, Map, PTransform, Sum};
+use super::combine::combine_void_keyed;
+use super::{CombinePerKey, Map, PTransform, Sum};
 use crate::coders::DefaultCoder;
 use crate::values::PCollection;
 
@@ -64,8 +66,9 @@ where
 
 /// Counts the total number of elements in a PCollection.
 ///
-/// Uses [`CombineGlobally`], so each worker counts before the shuffle. With defaults,
-/// `expand` panics if the input is not in the global window or is unbounded; see
+/// Uses [`CombinePerKey`] with [`Sum`], so each worker counts before the shuffle. With
+/// defaults, non-global windows or unbounded input fail
+/// [`Pipeline::validate`](crate::pipeline::Pipeline::validate); see
 /// [`without_defaults`](Self::without_defaults).
 pub struct CountGlobally<T> {
     insert_default: bool,
@@ -102,14 +105,7 @@ where
     type Output = PCollection<i64>;
 
     fn expand(self, input: &PCollection<T>) -> PCollection<i64> {
-        let combine = CombineGlobally::new(Sum::new());
-        let combine = if self.insert_default {
-            combine
-        } else {
-            combine.without_defaults()
-        };
-        input
-            .apply("ToOne", Map::new(|_element: T| 1i64))
-            .apply("Sum", combine)
+        let keyed = input.apply("PairWithOne", Map::new(|_element: T| ((), 1i64)));
+        combine_void_keyed(&keyed, &Arc::new(Sum::new()), 1, self.insert_default)
     }
 }

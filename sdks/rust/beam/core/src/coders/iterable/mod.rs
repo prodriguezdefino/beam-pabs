@@ -25,7 +25,10 @@ mod state;
 
 #[doc(hidden)]
 pub use state::decode_iterable_with_state;
-pub(super) use state::{MAX_EMPTY_ELEMENTS, decode_inline_iterable, skip_iterable};
+pub(super) use state::{
+    IterableEvent, MAX_EMPTY_ELEMENTS, decode_inline_iterable, skip_iterable, skip_iterable_io,
+    walk_iterable_io,
+};
 
 use std::fmt;
 use std::iter::FusedIterator;
@@ -342,7 +345,7 @@ impl<T: DefaultCoder> DefaultCoder for BeamIterable<T> {
         // `Arc` clone and runs only when a continuation token arrives.
         let schema = decode_cx.schema.map(Arc::clone);
         let field_map = decode_cx.field_map.cloned();
-        let row_plan = decode_cx.row_plan.cloned();
+        let row_plan = decode_cx.row_plan.map(Arc::clone);
         let suffix_state_reader = decode_cx.state_reader.map(Arc::clone);
         open_beam_iterable_reopenable_suffix(
             prefix,
