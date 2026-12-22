@@ -81,9 +81,28 @@ pub mod io {
     #[cfg(feature = "io-file")]
     pub use beam_io_file as file;
 
-    #[cfg(feature = "gcp-gcs")]
+    /// Beam schema and `Row` bridge to Apache Arrow.
+    #[cfg(feature = "arrow")]
+    pub use beam_io_arrow as arrow;
+    #[cfg(any(feature = "gcp-gcs", feature = "gcp-pubsub"))]
     pub use beam_io_gcp as gcp;
+    /// Managed I/O: `beam::io::managed::ManagedRead::new(managed::ICEBERG)`.
+    #[cfg(feature = "managed")]
+    pub use beam_io_managed as managed;
 
+    /// Avro I/O. The transforms are in `beam::io::avro::avroio`.
+    #[cfg(feature = "avro")]
+    pub use beam_io_avro as avro;
+    /// Parquet I/O. The transforms are in `beam::io::parquet::parquetio`.
+    #[cfg(feature = "parquet")]
+    pub use beam_io_parquet as parquet;
+
+    /// Beam schema and `Row` bridge to JSON: `beam::io::json::JsonReader` and `write_json`.
+    #[cfg(feature = "json")]
+    pub use beam_io_json as json;
+    /// TFRecord I/O. The transforms are in `beam::io::tfrecord::tfrecordio`.
+    #[cfg(feature = "tfrecord")]
+    pub use beam_io_tfrecord as tfrecord;
 }
 
 pub mod runners {
@@ -117,7 +136,7 @@ mod link {
     #[cfg(feature = "io-file")]
     pub(crate) use beam_io_file as _;
 
-    #[cfg(feature = "gcp-gcs")]
+    #[cfg(any(feature = "gcp-gcs", feature = "gcp-pubsub"))]
     pub(crate) use beam_io_gcp as _;
 
     #[cfg(feature = "harness")]
