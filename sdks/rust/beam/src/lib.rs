@@ -75,8 +75,15 @@ pub mod io {
     #[cfg(feature = "io-file")]
     pub use beam_io_file as file;
 
+    /// Beam schema and `Row` bridge to Apache Arrow.
+    #[cfg(feature = "arrow")]
+    pub use beam_io_arrow as arrow;
     #[cfg(feature = "gcp-gcs")]
     pub use beam_io_gcp as gcp;
+
+    /// Parquet I/O. The transforms are in `beam::io::parquet::parquetio`.
+    #[cfg(feature = "parquet")]
+    pub use beam_io_parquet as parquet;
 
 }
 
