@@ -24,6 +24,8 @@ mod logical_types_test;
 mod row_builder_test;
 mod row_struct_coder_test;
 mod row_test;
+mod schema_proto_options_test;
+mod schema_proto_test;
 mod schema_test;
 mod typed_value_eq_test;
 mod typed_value_proto_test;
