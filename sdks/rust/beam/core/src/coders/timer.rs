@@ -110,6 +110,22 @@ impl TimerCoder {
     /// nested context. Validates tag length, window count, and the empty-window cap before
     /// writing any bytes to `output`.
     pub fn encode(record: &TimerRecord, output: &mut impl Write) -> Result<(), Error> {
+        Self::encode_with_action(record, record.action, output)
+    }
+
+    /// Writes `record` to `output` with [`TimerAction::Clear`].
+    ///
+    /// `record.user_key` and each window in `record.windows` must already be encoded in the
+    /// nested context.
+    pub fn encode_clear(record: &TimerRecord, output: &mut impl Write) -> Result<(), Error> {
+        Self::encode_with_action(record, TimerAction::Clear, output)
+    }
+
+    fn encode_with_action(
+        record: &TimerRecord,
+        action: TimerAction,
+        output: &mut impl Write,
+    ) -> Result<(), Error> {
         let tag_bytes = record.dynamic_tag.as_bytes();
         let tag_len = i64::try_from(tag_bytes.len())
             .map_err(|_| Error::new(ErrorKind::InvalidData, "timer tag length exceeds i64"))?;
@@ -133,7 +149,7 @@ impl TimerCoder {
             .iter()
             .try_for_each(|win| output.write_all(win))?;
 
-        match record.action {
+        match action {
             TimerAction::Clear => output.write_all(&[0x01]),
             TimerAction::Set {
                 fire_timestamp,
