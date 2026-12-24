@@ -333,6 +333,7 @@ class RustTestTasks {
             build.noFailFast,
             testConcurrency,
             build.testArgs)
+        procEnv.putAll(build.testExtraEnv)
         task.execCargo(build.rustDir, procEnv, cmd)
       }
     }
@@ -370,6 +371,7 @@ class RustTestTasks {
             build.testArgs)
         Map<String, String> procEnv = RustSdkBuild.testEnvironment(
             build.versions, build.parentEnv, System.getProperty('java.home'), build.windowsOs)
+        procEnv.putAll(build.testExtraEnv)
         task.execCargo(build.rustDir, procEnv, cmd)
       }
     }
