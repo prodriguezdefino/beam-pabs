@@ -23,65 +23,21 @@
 //! `CoderRegistry` registration, malformed wire inputs, KV, tuples, length prefix, nullable and
 //! iterables.
 
-use std::cell::RefCell;
+use std::fmt::Debug;
 use std::io::ErrorKind;
+use std::sync::Arc;
 
 use beam_core::Instant;
 use beam_core::coders::{
-    BoolCoder, BytesCoder, Coder, CoderError, CoderRegistry, Context, DecodeContext, DefaultCoder,
-    DoubleCoder, FloatCoder, IntervalWindow, IntervalWindowCoder, IterableCoder, LengthPrefixCoder,
-    ParamWindowedValueCoder, StringUtf8Coder, UnitCoder, VarIntCoder, WindowedValue,
-    WindowedValueCoder,
+    BoolCoder, BytesCoder, Coder, CoderError, CoderRegistry, Context, DecimalCoder, DecodeContext,
+    DefaultCoder, DoubleCoder, FloatCoder, IntervalWindow, IntervalWindowCoder, IterableCoder,
+    LengthPrefixCoder, LengthPrefixed, ParamWindowedValueCoder, RowCoder, StringUtf8Coder,
+    UnitCoder, VarIntCoder, WindowedValue, WindowedValueCoder,
 };
+use beam_core::schema::{FieldType, FieldValue, Row, Schema};
+use rust_decimal::Decimal;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct RegisteredCoder {
-    urn: String,
-    components: Vec<String>,
-    payload: Vec<u8>,
-}
-
-#[derive(Default)]
-struct RecordingRegistry {
-    entries: RefCell<Vec<RegisteredCoder>>,
-}
-
-impl RecordingRegistry {
-    fn last(&self) -> RegisteredCoder {
-        self.entries
-            .borrow()
-            .last()
-            .expect("at least one coder registered")
-            .clone()
-    }
-
-    fn get(&self, id: &str) -> RegisteredCoder {
-        let idx: usize = id
-            .strip_prefix('c')
-            .expect("id starts with c")
-            .parse()
-            .expect("numeric id");
-        self.entries.borrow()[idx].clone()
-    }
-}
-
-impl CoderRegistry for RecordingRegistry {
-    fn register_coder_with_payload(
-        &self,
-        urn: &str,
-        component_coder_ids: Vec<String>,
-        payload: Vec<u8>,
-    ) -> String {
-        let mut entries = self.entries.borrow_mut();
-        let id = format!("c{}", entries.len());
-        entries.push(RegisteredCoder {
-            urn: urn.to_string(),
-            components: component_coder_ids,
-            payload,
-        });
-        id
-    }
-}
+use super::common::{RecordingRegistry, RegisteredCoder};
 
 fn encode_varint(n: i64) -> Vec<u8> {
     let mut out = Vec::new();
@@ -118,15 +74,61 @@ fn length_prefixed_default_coder_matches_the_cross_sdk_bytes_for_strings() {
     );
 }
 
+/// A `ParDo` decodes its input with `decode_in_context`. The value in a length prefix has
+/// the whole-stream bytes that `LengthPrefixCoder` writes.
+#[test]
+fn length_prefixed_decodes_with_context_the_bytes_of_its_coder() {
+    fn assert_decodes<T: DefaultCoder + PartialEq + Debug>(
+        value: &T,
+        schema: Option<&Arc<Schema>>,
+    ) {
+        let mut bytes = Vec::new();
+        T::coder()
+            .encode(value, &mut bytes, Context::WholeStream)
+            .unwrap();
+        let mut cx = DecodeContext::new();
+        if let Some(s) = schema {
+            cx = cx.with_schema(s);
+        }
+        let decoded = T::decode_in_context(&mut bytes.as_slice(), Context::Nested, &cx).unwrap();
+        assert_eq!(&decoded, value);
+    }
+
+    assert_decodes(&LengthPrefixed("apache beam".to_string()), None);
+    assert_decodes(&LengthPrefixed(vec![3u8, 0, 7]), None);
+    assert_decodes(&LengthPrefixed(()), None);
+    assert_decodes(
+        &("key".to_string(), LengthPrefixed("value".to_string())),
+        None,
+    );
+
+    let schema = Arc::new(
+        Schema::builder()
+            .field("n", FieldType::int64())
+            .build()
+            .expect("test schema"),
+    );
+    let row = Row::new(Arc::clone(&schema), vec![Some(FieldValue::Int64(7))]).unwrap();
+    assert_decodes(&LengthPrefixed(row.clone()), Some(&schema));
+    assert_decodes(&("key".to_string(), LengthPrefixed(row)), Some(&schema));
+}
+
 /// URNs are spelled out, not taken from SDK constants, so a typo in a constant is caught.
 #[test]
 fn every_coder_reports_its_standard_urn() {
     use beam_core::coders::{
         GlobalWindow, GlobalWindowCoder, KvCoder, LengthPrefixed, LengthPrefixedCoder,
-        NullableCoder, TupleCoder,
+        NullableCoder, RowStructCoder, TupleCoder,
     };
+    use beam_core::schema::BeamRow;
 
-    let cases: [(&str, &str); 19] = [
+    #[derive(BeamRow)]
+    #[beam(crate = "beam_core")]
+    struct Probe {
+        id: i64,
+    }
+
+    let cases: [(&str, &str); 22] = [
         (
             Coder::<String>::urn(&StringUtf8Coder),
             "beam:coder:string_utf8:v1",
@@ -168,6 +170,12 @@ fn every_coder_reports_its_standard_urn() {
             Coder::<Vec<i64>>::urn(&IterableCoder::new(VarIntCoder)),
             "beam:coder:iterable:v1",
         ),
+        (Coder::<Row>::urn(&RowCoder::default()), "beam:coder:row:v1"),
+        (
+            Coder::<Probe>::urn(&RowStructCoder::<Probe>::new()),
+            "beam:coder:row:v1",
+        ),
+        (Coder::<Decimal>::urn(&DecimalCoder), "beam:coder:bytes:v1"),
         (
             Coder::<IntervalWindow>::urn(&IntervalWindowCoder),
             "beam:coder:interval_window:v1",
@@ -198,7 +206,7 @@ fn register_coder_reports_expected_urns_and_delegates_default() {
     let registry = RecordingRegistry::default();
     let by_ref: &RecordingRegistry = &registry;
 
-    let checks: [(&str, String); 9] = [
+    let checks: [(&str, String); 10] = [
         ("beam:coder:string_utf8:v1", String::register_coder(by_ref)),
         ("beam:coder:bytes:v1", Vec::<u8>::register_coder(by_ref)),
         ("beam:coder:bool:v1", bool::register_coder(by_ref)),
@@ -208,6 +216,7 @@ fn register_coder_reports_expected_urns_and_delegates_default() {
         ("beam:coder:varint:v1", i32::register_coder(by_ref)),
         ("beam:coder:bytes:v1", <()>::register_coder(by_ref)),
         ("beam:coder:varint:v1", Instant::register_coder(by_ref)),
+        ("beam:coder:bytes:v1", Decimal::register_coder(by_ref)),
     ];
 
     let entries = registry.entries.borrow();
@@ -225,7 +234,7 @@ fn register_coder_reports_expected_urns_and_delegates_default() {
         vec!["c0".to_string()],
         vec![1, 2, 3],
     );
-    assert_eq!(payload_id, "c9");
+    assert_eq!(payload_id, "c10");
     assert_eq!(
         registry.last(),
         RegisteredCoder {
@@ -456,7 +465,7 @@ fn whole_stream_context_and_decode_in_context_round_trip() {
     );
 }
 
-fn assert_skip_then_decode<T: DefaultCoder + PartialEq + std::fmt::Debug>(first: &T, second: &T) {
+fn assert_skip_then_decode<T: DefaultCoder + PartialEq + Debug>(first: &T, second: &T) {
     let mut buf = Vec::new();
     first.encode_element(&mut buf).unwrap();
     second.encode_element(&mut buf).unwrap();
@@ -850,7 +859,7 @@ fn composite_coders_implement_clone_and_debug_without_value_bounds() {
         }
     }
 
-    fn assert_clone_debug<T: Clone + std::fmt::Debug>(value: &T, name: &str) {
+    fn assert_clone_debug<T: Clone + Debug>(value: &T, name: &str) {
         assert!(format!("{:?}", value.clone()).contains(name));
     }
     assert_clone_debug(

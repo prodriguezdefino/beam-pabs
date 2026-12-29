@@ -21,6 +21,7 @@
 //! exchange PCollection elements, window metadata and KV records.
 
 mod composite;
+mod decimal;
 mod iterable;
 mod metadata;
 mod pane;
@@ -32,6 +33,7 @@ mod traversal;
 mod windowed;
 
 pub use composite::*;
+pub use decimal::*;
 pub use iterable::*;
 pub use metadata::*;
 pub use pane::*;

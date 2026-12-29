@@ -19,6 +19,7 @@
 
 //! Shared helpers for coder framing and state-backed iterable tests.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::sync::Arc;
@@ -33,6 +34,55 @@ use beam_model::pipeline::{Coder as ProtoCoder, FunctionSpec};
 
 /// Sentinel byte appended after an encoded value to check exact read or skip boundaries.
 pub(super) const SENTINEL: u8 = 0xAB;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RegisteredCoder {
+    pub(super) urn: String,
+    pub(super) components: Vec<String>,
+    pub(super) payload: Vec<u8>,
+}
+
+#[derive(Default)]
+pub(super) struct RecordingRegistry {
+    pub(super) entries: RefCell<Vec<RegisteredCoder>>,
+}
+
+impl RecordingRegistry {
+    pub(super) fn last(&self) -> RegisteredCoder {
+        self.entries
+            .borrow()
+            .last()
+            .expect("at least one coder registered")
+            .clone()
+    }
+
+    pub(super) fn get(&self, id: &str) -> RegisteredCoder {
+        let idx: usize = id
+            .strip_prefix('c')
+            .expect("id starts with c")
+            .parse()
+            .expect("numeric id");
+        self.entries.borrow()[idx].clone()
+    }
+}
+
+impl CoderRegistry for RecordingRegistry {
+    fn register_coder_with_payload(
+        &self,
+        urn: &str,
+        component_coder_ids: Vec<String>,
+        payload: Vec<u8>,
+    ) -> String {
+        let mut entries = self.entries.borrow_mut();
+        let id = format!("c{}", entries.len());
+        entries.push(RegisteredCoder {
+            urn: urn.to_string(),
+            components: component_coder_ids,
+            payload,
+        });
+        id
+    }
+}
 
 /// Builds a coder protocol buffer with the given URN, component coder IDs, and payload.
 pub(super) fn proto_coder(urn: &str, components: &[&str], payload: Vec<u8>) -> ProtoCoder {

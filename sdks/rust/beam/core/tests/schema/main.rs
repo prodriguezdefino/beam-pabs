@@ -20,6 +20,7 @@
 //! Schema, row, and typed value tests.
 
 mod common;
+mod logical_types_test;
 mod row_builder_test;
 mod row_struct_coder_test;
 mod row_test;

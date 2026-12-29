@@ -24,6 +24,7 @@ mod coder_encoding_test;
 mod coder_hostile_input_test;
 mod coder_traversal_test;
 mod common;
+mod decimal_coder_test;
 mod element_metadata_test;
 mod instant_test;
 mod iterable_framing_test;
