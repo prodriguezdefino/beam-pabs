@@ -31,8 +31,8 @@ use std::sync::Arc;
 use beam_core::Instant;
 use beam_core::coders::{
     BytesCoder, Coder, CoderError, Context, DrainMode, ElementMetadata, GlobalWindowCoder,
-    IntervalWindowCoder, PaneInfo, ParamWindowedValueCoder, StringUtf8Coder, Timing, URN_BYTES,
-    URN_GLOBAL_WINDOW, URN_KV, URN_LENGTH_PREFIX, URN_PARAM_WINDOWED_VALUE, URN_ROW,
+    IntervalWindowCoder, PaneInfo, ParamWindowedValueCoder, SkipPlan, StringUtf8Coder, Timing,
+    URN_BYTES, URN_GLOBAL_WINDOW, URN_KV, URN_LENGTH_PREFIX, URN_PARAM_WINDOWED_VALUE, URN_ROW,
     URN_STRING_UTF8, URN_VARINT, ValueKind, VarIntCoder, WindowedValue, extract_row_schema,
     kv_key_coder_id, skip_coder_value,
 };
@@ -372,10 +372,8 @@ fn skip_handles_a_length_prefixed_element() {
 }
 
 #[test]
-fn kv_key_coder_id_and_skip_see_through_the_wrapper() {
+fn skip_plan_key_slice_sees_through_the_wrapper() {
     let coders = kv_param_windowed_coders();
-    let key_id = kv_key_coder_id("pwv", &coders).expect("key coder id");
-    assert_eq!(key_id, "key");
 
     let mut expected_key = Vec::new();
     StringUtf8Coder
@@ -384,9 +382,12 @@ fn kv_key_coder_id_and_skip_see_through_the_wrapper() {
 
     let mut data = expected_key.clone();
     VarIntCoder::encode_varint(42, &mut data).unwrap();
-    let mut cursor = data.as_slice();
-    skip_coder_value(&mut cursor, key_id, &coders, true).unwrap();
-    assert_eq!(&data[..data.len() - cursor.len()], expected_key.as_slice());
+
+    let key_id = kv_key_coder_id("pwv", &coders).expect("param windowed KV should expose key");
+    assert_eq!(
+        SkipPlan::new(key_id, &coders).key_slice(&data),
+        Some(expected_key.as_slice())
+    );
 }
 
 #[test]

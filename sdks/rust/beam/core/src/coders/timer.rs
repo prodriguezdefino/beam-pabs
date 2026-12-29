@@ -17,8 +17,7 @@
  * under the License.
  */
 
-//! Standard Beam timer coder (`beam:coder:timer:v1`) for timer sets, clears, and firings in
-//! Fn API `Elements.timers`.
+//! Wire encoding and decoding for `beam:coder:timer:v1`.
 
 use std::collections::HashMap;
 use std::io::{Error, ErrorKind, Write};
@@ -29,8 +28,7 @@ use super::iterable::{MAX_EMPTY_ELEMENTS, decode_inline_iterable_io};
 use super::pane::PaneInfo;
 use super::standard::{VarIntCoder, consumed, encode_timestamp, read_bool_byte, read_timestamp};
 use super::traversal::{
-    EmptyStepCounter, read_length_prefixed_slice, skip_coder_value_with_counter,
-    skip_length_prefixed,
+    EmptyStepCounter, SkipPlan, read_length_prefixed_slice, skip_length_prefixed,
 };
 use crate::Instant;
 
@@ -152,17 +150,32 @@ impl TimerCoder {
 
     /// Reads one [`TimerRecord`] from `input` using `key_coder_id` and `window_coder_id`.
     ///
-    /// Accepts both fixed-count and chunked (`-1`) inline window iterables, caps empty-encoded
-    /// windows at 1,024, and rejects non-boolean clear flag bytes.
+    /// To decode many timers, compile the coders once and call [`decode_with`](Self::decode_with).
     pub fn decode(
         input: &mut &[u8],
         key_coder_id: &str,
         window_coder_id: &str,
         coders: &HashMap<String, ProtoCoder>,
     ) -> Result<TimerRecord, Error> {
+        Self::decode_with(
+            input,
+            &SkipPlan::new(key_coder_id, coders),
+            &SkipPlan::new(window_coder_id, coders),
+        )
+    }
+
+    /// Reads one [`TimerRecord`] from `input` using compiled `key` and `window` skip plans.
+    ///
+    /// Accepts both fixed-count and chunked (`-1`) inline window iterables, caps empty-encoded
+    /// windows at 1,024, and rejects non-boolean clear flag bytes.
+    pub fn decode_with(
+        input: &mut &[u8],
+        key: &SkipPlan,
+        window: &SkipPlan,
+    ) -> Result<TimerRecord, Error> {
         let mut counter = EmptyStepCounter::new(input.len());
         let key_start = *input;
-        skip_coder_value_with_counter(input, key_coder_id, coders, true, &mut counter)?;
+        key.skip_with_counter(input, true, &mut counter)?;
         let user_key = consumed(key_start, input).to_vec();
 
         let tag_bytes = read_length_prefixed_slice(input)?;
@@ -172,7 +185,7 @@ impl TimerCoder {
 
         let windows = decode_inline_iterable_io(input, |cursor| {
             let win_start = *cursor;
-            skip_coder_value_with_counter(cursor, window_coder_id, coders, true, &mut counter)?;
+            window.skip_with_counter(cursor, true, &mut counter)?;
             Ok(consumed(win_start, cursor).to_vec())
         })?;
 

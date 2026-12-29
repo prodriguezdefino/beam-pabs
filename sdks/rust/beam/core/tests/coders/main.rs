@@ -37,4 +37,5 @@ mod row_walk_test;
 mod runner_framing_test;
 mod timer_coder_test;
 mod tuple_coder_test;
+mod windowed_header_test;
 mod windowed_value_test;
