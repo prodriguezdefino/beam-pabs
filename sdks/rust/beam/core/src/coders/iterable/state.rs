@@ -240,7 +240,7 @@ pub(in crate::coders) fn decode_inline_iterable_io<T>(
 
 /// Decodes an inline (fixed-count or chunked) iterable for `CoderError` callers, rejecting
 /// continuation headers immediately with `CoderError::Format`.
-pub(in crate::coders) fn decode_strict_inline_iterable<T>(
+pub(crate) fn decode_strict_inline_iterable<T>(
     input: &mut &[u8],
     decode_element: impl FnMut(&mut &[u8]) -> Result<T, CoderError>,
 ) -> Result<Vec<T>, CoderError> {

@@ -30,12 +30,14 @@
 //! [`encode_field_value`](encode::encode_field_value).
 
 mod decode;
+mod element;
 mod encode;
 pub(crate) mod header;
 mod plan;
 mod skip;
 
 pub(crate) use decode::decode_field_value;
+pub use element::{RowElementCoder, RowStructCoder};
 pub(crate) use encode::encode_field_value;
 pub(crate) use plan::RowPlan;
 pub use skip::skip_field_value;
@@ -85,6 +87,10 @@ impl RowCoder {
     #[must_use]
     pub fn schema(&self) -> Option<&Arc<Schema>> {
         self.schema.as_ref()
+    }
+
+    fn plan(&self) -> Option<&Arc<RowPlan>> {
+        self.plan.as_ref()
     }
 
     /// Encodes a row with the schema of the row.
@@ -255,7 +261,7 @@ fn skip_row_reordered(schema: &Schema, input: &mut &[u8]) -> io::Result<()> {
     })
 }
 
-pub(super) fn check_supported_schema(schema: &Schema) -> Result<(), CoderError> {
+pub(crate) fn check_supported_schema(schema: &Schema) -> Result<(), CoderError> {
     if schema.options.is_empty() {
         return Ok(());
     }
@@ -286,10 +292,22 @@ fn check_supported_schema_options(schema: &Schema) -> Result<(), CoderError> {
     Ok(())
 }
 
-pub(super) fn unexpected_null_field(field: &Field) -> CoderError {
+pub(crate) fn unexpected_null_field(field: &Field) -> CoderError {
     CoderError::Schema(SchemaError::UnexpectedNull {
         expected: format!("{} (field '{}')", field.field_type, field.name),
     })
+}
+
+/// Encodes `schema` as a `URN_ROW` payload, attaching a nil UUID when an empty anonymous schema
+/// would otherwise serialize to empty bytes and collide with an unparameterized row coder.
+pub(crate) fn row_schema_wire_payload(schema: &Schema) -> Vec<u8> {
+    let payload = schema.to_proto_bytes();
+    if !payload.is_empty() {
+        return payload;
+    }
+    let mut wire_schema = schema.clone();
+    wire_schema.id = Some(EMPTY_SCHEMA_WIRE_ID.to_string());
+    wire_schema.to_proto_bytes()
 }
 
 /// Keeps the kind of an I/O error, so that a caller sees `UnexpectedEof`. Other errors are
@@ -427,14 +445,10 @@ impl DefaultCoder for Row {
     }
 
     fn register_value_coder<R: CoderRegistry + ?Sized>(&self, registry: &R) -> String {
-        let mut payload = self.schema().to_proto_bytes();
-        if payload.is_empty() {
-            // An anonymous 0-field schema encodes to 0 proto3 bytes, colliding with an
-            // unparameterized URN_ROW coder. Attach a deterministic nil UUID on the wire.
-            let mut wire_schema = (**self.schema()).clone();
-            wire_schema.id = Some(EMPTY_SCHEMA_WIRE_ID.to_string());
-            payload = wire_schema.to_proto_bytes();
-        }
-        registry.register_coder_with_payload(URN_ROW, vec![], payload)
+        registry.register_coder_with_payload(
+            URN_ROW,
+            vec![],
+            row_schema_wire_payload(self.schema()),
+        )
     }
 }

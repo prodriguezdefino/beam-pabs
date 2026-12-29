@@ -80,6 +80,7 @@ prost-types = "0.14"
 tonic = { version = "0.14", features = ["tls-native-roots"] }
 tonic-prost = "0.14"
 tonic-prost-build = "0.14"
+bytes = "1.7"
 tracing = "0.1"
 thiserror = "2"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
@@ -92,6 +93,7 @@ syn = { version = "3", features = ["full"] }
 beam = { package = "apache-beam", path = "beam", version = "2.80.0-SNAPSHOT" }
 beam_core = { package = "apache-beam-core", path = "beam/core", version = "2.80.0-SNAPSHOT" }
 beam_model = { package = "apache-beam-model", path = "beam/model", version = "2.80.0-SNAPSHOT" }
+beam_derive = { package = "apache-beam-derive", path = "beam/derive", version = "2.80.0-SNAPSHOT" }
 
 # Keep file:line in panic backtraces without full DWARF debug info.
 [profile.dev]

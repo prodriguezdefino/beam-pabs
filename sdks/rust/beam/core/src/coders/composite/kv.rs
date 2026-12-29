@@ -117,7 +117,7 @@ impl<K: DefaultCoder, V: DefaultCoder> DefaultCoder for (K, V) {
         context: Context,
         decode_cx: &DecodeContext<'_>,
     ) -> Result<Self, CoderError> {
-        let k = K::decode_in_context(input, Context::Nested, decode_cx)?;
+        let k = K::decode_in_context(input, Context::Nested, &decode_cx.nested())?;
         let v = V::decode_in_context(input, context, decode_cx)?;
         Ok((k, v))
     }

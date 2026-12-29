@@ -104,7 +104,7 @@ impl RowDerive<'_> {
                 #krate::schema::SchemaError,
             > {
                 let values = ::std::vec![#(#to_values),*];
-                #krate::schema::Row::new(
+                #krate::schema::Row::from_checked_values(
                     <Self as #krate::schema::BeamRow>::beam_schema(),
                     values,
                 )
@@ -173,6 +173,7 @@ impl RowDerive<'_> {
 
     fn emit_matches_schema(&self) -> TokenStream2 {
         let krate = self.krate;
+        let support = self.support();
         let num_fields = self.fields.len();
         let positions_set = self.fields.iter().any(|f| f.encoding_position.is_some());
         let checks = self.fields.iter().enumerate().map(|(index, f)| {
@@ -192,6 +193,7 @@ impl RowDerive<'_> {
                 let __fields = schema.fields();
                 __fields.len() == #num_fields
                     && schema.encoding_positions_set == #positions_set
+                    && #support::schema_is_supported(schema)
                     #(#checks)*
             }
         }

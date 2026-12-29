@@ -22,6 +22,7 @@
 //! A schema is a language-independent type definition for rows. Cross-language transforms,
 //! SchemaTransforms and SQL transforms use schemas as their payload representation.
 
+mod convert;
 mod error;
 pub(crate) mod logical;
 mod proto;
@@ -29,7 +30,12 @@ mod row;
 mod typed_value;
 mod types;
 
+pub use convert::*;
 pub use error::*;
 pub use logical::{URN_DATE, URN_DECIMAL, URN_MICROS_INSTANT, URN_MILLIS_INSTANT};
 pub use row::*;
 pub use types::*;
+
+// The derive macros share the trait names; macros and traits are separate namespaces.
+#[cfg(feature = "derive")]
+pub use beam_derive::{BeamEnum, BeamRow};

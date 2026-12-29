@@ -147,9 +147,10 @@ impl<T: DefaultCoder> DefaultCoder for Vec<T> {
         decode_cx: &DecodeContext<'_>,
     ) -> Result<Self, CoderError> {
         // The elements are nested in each context.
+        let elem_cx = decode_cx.nested();
         decode_iterable_with_state(
             input,
-            |i| T::decode_in_context(i, Context::Nested, decode_cx),
+            |i| T::decode_in_context(i, Context::Nested, &elem_cx),
             decode_cx.state_reader.map(|r| r.as_ref()),
         )
     }

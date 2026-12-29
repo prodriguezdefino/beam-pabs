@@ -21,6 +21,7 @@
 
 mod common;
 mod row_builder_test;
+mod row_struct_coder_test;
 mod row_test;
 mod schema_test;
 mod typed_value_eq_test;

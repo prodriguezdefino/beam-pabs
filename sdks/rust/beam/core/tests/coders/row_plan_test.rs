@@ -24,23 +24,30 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use beam_core::coders::{
     BeamIterable, Coder, CoderError, CoderRegistry, Context, DecodeContext, DefaultCoder, FieldMap,
-    FieldMapCache, PageStream, RowCoder, StateStreamReader, URN_BYTES,
+    FieldMapCache, PageStream, RowCoder, RowElementCoder, StateStreamReader, URN_BYTES,
 };
 use beam_core::schema::{
-    Field, FieldType, FieldValue, Row, Schema, SchemaError, SchemaOption, TypeInfo, TypedValue,
-    URN_DATE, URN_DECIMAL, URN_MICROS_INSTANT, URN_MILLIS_INSTANT,
+    Field, FieldType, FieldValue, Row, RowElement, Schema, SchemaError, SchemaOption, TypeInfo,
+    TypedValue, URN_DATE, URN_DECIMAL, URN_MICROS_INSTANT, URN_MILLIS_INSTANT,
 };
 
 fn assert_plan_matches_static(schema: &Arc<Schema>, row: &Row) {
     let coder = RowCoder::new(Arc::clone(schema));
+    let elem_coder = RowElementCoder::new(Arc::clone(schema));
     let mut cache = FieldMapCache::<Row>::new();
 
     let mut via_plan = Vec::new();
     let mut via_static = Vec::new();
+    let mut via_elem = Vec::new();
+    let row_elem = RowElement::Row(row.clone());
     coder.encode(row, &mut via_plan, Context::Nested).unwrap();
     RowCoder::encode_row(row, &mut via_static).unwrap();
+    elem_coder
+        .encode(&row_elem, &mut via_elem, Context::Nested)
+        .unwrap();
     assert_eq!(via_plan, via_static);
     assert_eq!(row.to_row_bytes().unwrap(), via_static);
+    assert_eq!(via_elem, via_static);
 
     let decoded_plan = coder
         .decode(&mut via_plan.as_slice(), Context::Nested)
@@ -48,10 +55,16 @@ fn assert_plan_matches_static(schema: &Arc<Schema>, row: &Row) {
     let decoded_static = RowCoder::decode_row(schema, &mut via_static.as_slice()).unwrap();
     let decoded_bytes = Row::from_row_bytes(schema, &via_static).unwrap();
     let decoded_cached = cache.decode(&via_plan, Some(schema), None).unwrap();
+    let mut elem_cur = via_plan.as_slice();
     assert_eq!(&decoded_plan, row);
     assert_eq!(&decoded_static, row);
     assert_eq!(&decoded_bytes, row);
     assert_eq!(&decoded_cached, row);
+    assert_eq!(
+        elem_coder.decode(&mut elem_cur, Context::Nested).unwrap(),
+        row_elem
+    );
+    assert!(elem_cur.is_empty());
 
     let mut with_tail = via_static;
     with_tail.push(0xAA);

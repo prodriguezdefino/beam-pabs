@@ -24,6 +24,8 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use thiserror::Error;
 
+use crate::schema::{BeamRow, RowElement, derive_support};
+
 /// Error encountered during element encoding or decoding.
 #[derive(Error, Debug)]
 pub enum CoderError {
@@ -95,6 +97,9 @@ pub struct DecodeContext<'a> {
     pub(crate) row_plan: Option<&'a Arc<super::row::RowPlan>>,
     /// Runner state stream reader for state-backed iterables.
     pub state_reader: Option<&'a Arc<dyn super::iterable::StateStreamReader>>,
+    /// True when the remaining bytes of the reader belong to this single element (no trailing
+    /// sibling follows). Used by [`RowElement`](crate::schema::RowElement) to keep raw bytes.
+    pub(crate) whole_element: bool,
 }
 
 impl<'a> DecodeContext<'a> {
@@ -106,6 +111,7 @@ impl<'a> DecodeContext<'a> {
             field_map: None,
             row_plan: None,
             state_reader: None,
+            whole_element: false,
         }
     }
 
@@ -133,9 +139,19 @@ impl<'a> DecodeContext<'a> {
         self
     }
 
+    /// Returns a copy with `whole_element` cleared for decoding a non-trailing component.
+    pub(crate) const fn nested(mut self) -> Self {
+        self.whole_element = false;
+        self
+    }
+
     /// Decodes one element from a complete element slice.
     pub(crate) fn decode_bytes<T: DefaultCoder>(&self, mut bytes: &[u8]) -> Result<T, CoderError> {
-        T::decode_in_context(&mut bytes, Context::Nested, self)
+        let cx = Self {
+            whole_element: true,
+            ..*self
+        };
+        T::decode_in_context(&mut bytes, Context::Nested, &cx)
     }
 }
 
@@ -146,6 +162,7 @@ impl fmt::Debug for DecodeContext<'_> {
             .field("field_map", &self.field_map)
             .field("has_state_reader", &self.state_reader.is_some())
             .field("has_row_plan", &self.row_plan.is_some())
+            .field("whole_element", &self.whole_element)
             .finish()
     }
 }
@@ -280,6 +297,7 @@ impl<T: DefaultCoder> FieldMapCache<T> {
             field_map,
             row_plan,
             state_reader,
+            whole_element: true,
         })
     }
 
@@ -292,6 +310,42 @@ impl<T: DefaultCoder> FieldMapCache<T> {
     ) -> Result<T, CoderError> {
         let cx = self.decode_context(schema, state_reader)?;
         cx.decode_bytes(bytes)
+    }
+
+    /// Converts `element` to `T`.
+    ///
+    /// Maps a [`Row`](crate::schema::Row) by its own schema and decodes encoded bytes with
+    /// `schema`, rejecting trailing bytes.
+    pub fn from_row_element(
+        &mut self,
+        element: RowElement,
+        schema: Option<&Arc<crate::schema::Schema>>,
+    ) -> Result<T, CoderError>
+    where
+        T: BeamRow,
+    {
+        match element {
+            RowElement::Row(row) => match self.get(Some(row.schema()))? {
+                Some(FieldMap::ByName(indices)) => Ok(T::from_row_mapped(&row, indices)?),
+                Some(FieldMap::Same) => Ok(T::from_row(&row)?),
+                None => match T::field_map(row.schema())? {
+                    FieldMap::Same => Ok(T::from_row(&row)?),
+                    FieldMap::ByName(indices) => Ok(T::from_row_mapped(&row, &indices)?),
+                },
+            },
+            RowElement::Encoded(bytes) => {
+                let mut input = bytes.as_slice();
+                let field_map = self.get(schema)?;
+                let value = derive_support::row_decode_element(&mut input, schema, field_map)?;
+                if !input.is_empty() {
+                    return Err(CoderError::Format(format!(
+                        "Row bytes have {} trailing bytes",
+                        input.len()
+                    )));
+                }
+                Ok(value)
+            }
+        }
     }
 }
 

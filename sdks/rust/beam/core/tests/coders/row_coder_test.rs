@@ -17,14 +17,20 @@
  * under the License.
  */
 
+use std::cell::RefCell;
 use std::io::ErrorKind;
 use std::sync::Arc;
 
-use beam_core::coders::{Coder, CoderError, Context, RowCoder, encoding_order};
+use beam_core::coders::{
+    BeamIterable, Coder, CoderError, CoderRegistry, Context, DefaultCoder, FieldMapCache, RowCoder,
+    RowElementCoder, encoding_order,
+};
 use beam_core::schema::{
-    Field, FieldType, FieldValue, Row, Schema, SchemaOption, TypedValue, URN_DECIMAL,
+    Field, FieldType, FieldValue, Row, RowElement, Schema, SchemaOption, TypedValue, URN_DECIMAL,
     URN_MILLIS_INSTANT,
 };
+
+use super::common::fn_reader;
 
 #[test]
 fn test_row_coder_all_primitive_types_roundtrip() {
@@ -321,6 +327,73 @@ fn a_bitmask_shorter_than_the_field_count_leaves_the_rest_non_null() {
     let mut cursor = wire.as_slice();
     RowCoder::skip_row(&schema, &mut cursor).expect("skip short bitmask");
     assert_eq!(cursor, &[0xAA]);
+}
+
+#[test]
+fn row_element_keeps_bytes_when_trailing_and_decodes_when_nested() {
+    let schema = Arc::new(Schema::new(vec![Field::new("name", FieldType::string())]).unwrap());
+    let vals = vec![Some(FieldValue::String("a".into()))];
+    let row = Row::new(Arc::clone(&schema), vals).unwrap();
+    let bytes = row.to_row_bytes().unwrap();
+    let enc = || RowElement::Encoded(bytes.clone());
+    let dec = || RowElement::Row(row.clone());
+
+    // Trailing RowElement keeps raw bytes; into_row decodes and rejects trailing bytes.
+    let wire = (b"k".to_vec(), enc()).encode().unwrap();
+    let mut kv_cache = FieldMapCache::<(Vec<u8>, RowElement)>::new();
+    let (key, elem) = kv_cache.decode(&wire, None, None).unwrap();
+    assert_eq!((key, elem.clone()), (b"k".to_vec(), enc()));
+    assert_eq!(elem.into_row(&schema).unwrap(), row);
+    assert_eq!(dec().into_row(&schema).unwrap(), row);
+    assert_eq!(dec().encode().unwrap(), bytes);
+    let (ec, mut out, mut s) = (
+        RowElementCoder::new(Arc::clone(&schema)),
+        Vec::new(),
+        bytes.as_slice(),
+    );
+    ec.encode(&enc(), &mut out, Context::Nested).unwrap();
+    assert_eq!(
+        (out, ec.decode(&mut s, Context::WholeStream).unwrap()),
+        (bytes.clone(), enc())
+    );
+    struct LastPayload(RefCell<Vec<u8>>);
+    impl CoderRegistry for LastPayload {
+        fn register_coder_with_payload(&self, _: &str, _: Vec<String>, p: Vec<u8>) -> String {
+            *self.0.borrow_mut() = p;
+            "c0".into()
+        }
+    }
+    let reg = LastPayload(RefCell::default());
+    dec().register_value_coder(&reg);
+    let non_empty = !reg.0.borrow().is_empty();
+    enc().register_value_coder(&reg);
+    assert!(non_empty && reg.0.borrow().is_empty());
+    let bad = RowElement::Encoded([&bytes[..], &[0xFF]].concat());
+    assert!(matches!(bad.into_row(&schema), Err(CoderError::Format(_))));
+
+    // Non-trailing RowElement in KV, tuple, Vec, and state-backed BeamIterable decodes to Row.
+    fn rt<T: DefaultCoder>(val: &T, s: &Arc<Schema>) -> T {
+        let mut c = FieldMapCache::<T>::new();
+        c.decode(&val.encode().unwrap(), Some(s), None).unwrap()
+    }
+    assert_eq!(rt(&(enc(), b"t".to_vec()), &schema), (dec(), b"t".to_vec()));
+    assert_eq!(rt(&(enc(), 7_i64, 9_i64), &schema), (dec(), 7_i64, 9_i64));
+    assert_eq!(rt(&vec![enc(), enc()], &schema), vec![dec(), dec()]);
+
+    let state_wire = [
+        &[0xff, 0xff, 0xff, 0xff, 1][..],
+        &bytes,
+        &[0xff; 9],
+        &[1, 1, 9],
+    ]
+    .concat();
+    let reader = fn_reader(move |_| Ok(Box::new(std::iter::once(Ok(bytes.clone())))));
+    let mut ic = FieldMapCache::<BeamIterable<RowElement>>::new();
+    let iter = ic
+        .decode(&state_wire, Some(&schema), Some(&reader))
+        .unwrap();
+    let collected: Vec<RowElement> = iter.into_iter().map(Result::unwrap).collect();
+    assert_eq!(collected, vec![dec(), dec()]);
 }
 
 #[test]
