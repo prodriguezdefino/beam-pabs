@@ -28,15 +28,15 @@ use std::io::ErrorKind;
 use std::sync::Arc;
 
 use beam_core::coders::{
-    Coder, CoderError, CoderRegistry, Context, DefaultCoder, ElementMetadata, GlobalWindow,
-    GlobalWindowCoder, ParamWindowedValueCoder, RowCoder, SUPPORTED_CODER_URNS, StringUtf8Coder,
-    URN_BOOL, URN_BYTES, URN_DOUBLE, URN_GLOBAL_WINDOW, URN_INTERVAL_WINDOW, URN_ITERABLE, URN_KV,
-    URN_LENGTH_PREFIX, URN_NULLABLE, URN_PARAM_WINDOWED_VALUE, URN_ROW, URN_STATE_BACKED_ITERABLE,
-    URN_STRING_UTF8, URN_TIMER, URN_VARINT, URN_WINDOWED_VALUE, ValueKind, VarIntCoder,
-    WindowedValue, WindowedValueCoder, extract_row_schema, kv_key_coder_id, skip_coder_value,
-    skip_pane_info,
+    Coder, CoderError, CoderRegistry, Context, DefaultCoder, ElementMetadata, GlobalWindowCoder,
+    ParamWindowedValueCoder, RowCoder, SUPPORTED_CODER_URNS, StringUtf8Coder, URN_BOOL, URN_BYTES,
+    URN_DOUBLE, URN_GLOBAL_WINDOW, URN_INTERVAL_WINDOW, URN_ITERABLE, URN_KV, URN_LENGTH_PREFIX,
+    URN_NULLABLE, URN_PARAM_WINDOWED_VALUE, URN_ROW, URN_STATE_BACKED_ITERABLE, URN_STRING_UTF8,
+    URN_TIMER, URN_VARINT, URN_WINDOWED_VALUE, ValueKind, VarIntCoder, WindowedValue,
+    WindowedValueCoder, extract_row_schema, kv_key_coder_id, skip_coder_value, skip_pane_info,
 };
 use beam_core::schema::{Field, FieldType, FieldValue, Row, Schema, TypeInfo, URN_MILLIS_INSTANT};
+use beam_core::windowing::GlobalWindow;
 use beam_model::pipeline::Coder as ProtoCoder;
 
 use super::common::{SENTINEL, base_proto_coders, length_prefixed, proto_coder, varints};

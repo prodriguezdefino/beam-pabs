@@ -30,11 +30,12 @@ use std::sync::Arc;
 use beam_core::Instant;
 use beam_core::coders::{
     BoolCoder, BytesCoder, Coder, CoderError, CoderRegistry, Context, DecimalCoder, DecodeContext,
-    DefaultCoder, DoubleCoder, FloatCoder, IntervalWindow, IntervalWindowCoder, IterableCoder,
-    LengthPrefixCoder, LengthPrefixed, ParamWindowedValueCoder, RowCoder, StringUtf8Coder,
-    UnitCoder, VarIntCoder, WindowedValue, WindowedValueCoder,
+    DefaultCoder, DoubleCoder, FloatCoder, IntervalWindowCoder, IterableCoder, LengthPrefixCoder,
+    LengthPrefixed, ParamWindowedValueCoder, RowCoder, StringUtf8Coder, UnitCoder, VarIntCoder,
+    WindowedValue, WindowedValueCoder,
 };
 use beam_core::schema::{FieldType, FieldValue, Row, Schema};
+use beam_core::windowing::IntervalWindow;
 use rust_decimal::Decimal;
 
 use super::common::{RecordingRegistry, RegisteredCoder};
@@ -117,10 +118,11 @@ fn length_prefixed_decodes_with_context_the_bytes_of_its_coder() {
 #[test]
 fn every_coder_reports_its_standard_urn() {
     use beam_core::coders::{
-        GlobalWindow, GlobalWindowCoder, KvCoder, LengthPrefixed, LengthPrefixedCoder,
-        NullableCoder, RowStructCoder, TupleCoder,
+        GlobalWindowCoder, KvCoder, LengthPrefixed, LengthPrefixedCoder, NullableCoder,
+        RowStructCoder, TupleCoder,
     };
     use beam_core::schema::BeamRow;
+    use beam_core::windowing::GlobalWindow;
 
     #[derive(BeamRow)]
     #[beam(crate = "beam_core")]

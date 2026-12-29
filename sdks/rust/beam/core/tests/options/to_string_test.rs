@@ -24,13 +24,14 @@ use std::collections::HashMap;
 
 use beam_core::Instant;
 use beam_core::coders::{
-    Coder, Context, IntervalWindow, IntervalWindowCoder, PaneInfo, StringUtf8Coder, URN_BOOL,
-    URN_BYTES, URN_DOUBLE, URN_GLOBAL_WINDOW, URN_INTERVAL_WINDOW, URN_ITERABLE, URN_KV,
-    URN_LENGTH_PREFIX, URN_NULLABLE, URN_STRING_UTF8, URN_VARINT, URN_WINDOWED_VALUE, VarIntCoder,
-    WindowedValue, WindowedValueCoder,
+    Coder, Context, IntervalWindowCoder, PaneInfo, StringUtf8Coder, URN_BOOL, URN_BYTES,
+    URN_DOUBLE, URN_GLOBAL_WINDOW, URN_INTERVAL_WINDOW, URN_ITERABLE, URN_KV, URN_LENGTH_PREFIX,
+    URN_NULLABLE, URN_STRING_UTF8, URN_VARINT, URN_WINDOWED_VALUE, VarIntCoder, WindowedValue,
+    WindowedValueCoder,
 };
 use beam_core::internals::ElementFormatter;
 use beam_core::pipeline::{URN_TO_STRING, standard_capabilities};
+use beam_core::windowing::IntervalWindow;
 use beam_model::pipeline as proto;
 
 fn coder(urn: &str, components: &[&str]) -> proto::Coder {

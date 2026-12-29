@@ -23,9 +23,10 @@ use std::io::ErrorKind;
 
 use beam_core::Instant;
 use beam_core::coders::{
-    Coder, Context, IntervalWindow, IntervalWindowCoder, PaneInfo, TimerAction, TimerCoder,
-    TimerRecord, Timing, URN_KV,
+    Coder, Context, IntervalWindowCoder, PaneInfo, TimerAction, TimerCoder, TimerRecord, Timing,
+    URN_KV,
 };
+use beam_core::windowing::IntervalWindow;
 
 use super::common::{
     SENTINEL, base_proto_coders, beam_timestamp, length_prefixed, proto_coder, varints,
