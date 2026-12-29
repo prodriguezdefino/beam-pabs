@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use beam_core::coders::{
     BeamIterable, BytesCoder, Coder, CoderError, Context, DefaultCoder, LengthPrefixCoder,
-    RowCoder, URN_ITERABLE, URN_TIMER, URN_WINDOWED_VALUE, VarIntCoder,
+    RowCoder, SkipPlan, URN_ITERABLE, URN_TIMER, URN_WINDOWED_VALUE, VarIntCoder,
     read_length_prefixed_slice, skip_coder_value,
 };
 use beam_core::schema::{BeamField, FieldType, Schema};
@@ -249,6 +249,15 @@ fn skip_coder_value_caps_hostile_empty_element_counts() {
         let err = skip_coder_value(&mut wire.as_slice(), coder_id, &coders, true).expect_err(label);
         assert_eq!(err.kind(), ErrorKind::InvalidData, "{label}: {err}");
     }
+}
+
+#[test]
+fn skip_plan_reports_empty_encoding_only_for_global_window() {
+    let coders = base_proto_coders();
+    assert!(SkipPlan::new("gwindow", &coders).is_empty_encoding());
+    assert!(!SkipPlan::new("iwindow", &coders).is_empty_encoding());
+    assert!(!SkipPlan::new("varint", &coders).is_empty_encoding());
+    assert!(!SkipPlan::for_row(&one_field_schema(FieldType::int64())).is_empty_encoding());
 }
 
 #[test]

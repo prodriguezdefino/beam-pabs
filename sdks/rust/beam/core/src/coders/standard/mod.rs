@@ -23,7 +23,7 @@ mod wire;
 
 pub(crate) use wire::{
     WireError, cautious_reserve_count, consumed, decode_iterable, decode_timestamp,
-    encode_timestamp, read_array,
+    encode_timestamp, parse_presence_io, read_array,
     read_be_i32, read_bool, read_bool_byte, read_bytes, read_count, read_count_io, read_f32,
     read_f64, read_i8, read_i16, read_i32_varint, read_i32_varint_io, read_length_prefixed_slow,
     read_nested_bytes, read_presence, read_presence_io, read_timestamp,
