@@ -195,6 +195,17 @@ pub fn skip_coder_value(
     skip_value(input, coder_id, coders, nested, 0, &mut counter)
 }
 
+/// Moves `input` past one value while sharing `counter` across repeated skip calls.
+pub(super) fn skip_coder_value_with_counter(
+    input: &mut &[u8],
+    coder_id: &str,
+    coders: &HashMap<String, ProtoCoder>,
+    nested: bool,
+    counter: &mut EmptyStepCounter,
+) -> Result<(), Error> {
+    skip_value(input, coder_id, coders, nested, 0, counter)
+}
+
 fn skip_value(
     input: &mut &[u8],
     coder_id: &str,

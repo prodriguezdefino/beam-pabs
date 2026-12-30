@@ -42,6 +42,12 @@ pub fn take_bytes<'a>(input: &mut &'a [u8], len: usize) -> Result<&'a [u8], std:
     Ok(head)
 }
 
+/// Returns the bytes between `start` and `rest`, where `rest` is the unread suffix of `start`.
+pub(super) fn consumed<'a>(start: &'a [u8], rest: &[u8]) -> &'a [u8] {
+    let len = start.len().saturating_sub(rest.len());
+    start.get(..len).unwrap_or_default()
+}
+
 pub(super) fn read_array<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], std::io::Error> {
     let bytes = take_bytes(input, N)?;
     let mut buf = [0u8; N];

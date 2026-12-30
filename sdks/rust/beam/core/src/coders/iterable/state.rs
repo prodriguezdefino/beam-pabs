@@ -229,6 +229,15 @@ fn decode_strict_iterable<T, E: IterableError>(
     Ok(result)
 }
 
+/// Decodes an inline (fixed-count or chunked) iterable for `io::Error` callers, rejecting
+/// continuation headers immediately with `InvalidData`.
+pub(in crate::coders) fn decode_inline_iterable_io<T>(
+    input: &mut &[u8],
+    decode_element: impl FnMut(&mut &[u8]) -> Result<T, io::Error>,
+) -> Result<Vec<T>, io::Error> {
+    decode_strict_iterable(input, decode_element)
+}
+
 /// Decodes an inline (fixed-count or chunked) iterable for `CoderError` callers, rejecting
 /// continuation headers immediately with `CoderError::Format`.
 pub(in crate::coders) fn decode_strict_inline_iterable<T>(

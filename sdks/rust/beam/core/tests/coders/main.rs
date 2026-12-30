@@ -21,6 +21,7 @@
 
 mod beam_iterable_streaming_test;
 mod coder_encoding_test;
+mod coder_hostile_input_test;
 mod coder_traversal_test;
 mod common;
 mod element_metadata_test;
@@ -29,4 +30,5 @@ mod iterable_framing_test;
 mod length_prefix_helpers_test;
 mod pane_info_test;
 mod param_windowed_value_test;
+mod timer_coder_test;
 mod windowed_value_test;
