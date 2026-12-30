@@ -350,23 +350,15 @@ fn truncated_and_oversized_frames_fail_with_unexpected_eof() {
 #[test]
 fn huge_chunk_and_token_lengths_are_rejected() {
     for huge in [chunked_prefix(&[1 << 60]), chunked_prefix(&[-1, 1 << 60])] {
-        let is_rejected = |e: CoderError| {
-            if usize::BITS >= 64 {
-                matches!(e, CoderError::Io(io) if io.kind() == ErrorKind::UnexpectedEof)
-            } else {
-                matches!(e, CoderError::Format(_))
-            }
-        };
-        assert!(is_rejected(
+        let is_eof = |e: CoderError| matches!(e, CoderError::Io(io) if io.kind() == ErrorKind::UnexpectedEof);
+        assert!(is_eof(
             Vec::<i64>::decode_element(&mut &huge[..]).unwrap_err()
         ));
-        assert!(is_rejected(
+        assert!(is_eof(
             BeamIterable::<i64>::decode_element(&mut &huge[..]).unwrap_err()
         ));
-        assert!(is_rejected(
-            Vec::<i64>::skip_nested(&mut &huge[..]).unwrap_err()
-        ));
-        assert!(is_rejected(
+        assert!(is_eof(Vec::<i64>::skip_nested(&mut &huge[..]).unwrap_err()));
+        assert!(is_eof(
             BeamIterable::<i64>::skip_nested(&mut &huge[..]).unwrap_err()
         ));
     }

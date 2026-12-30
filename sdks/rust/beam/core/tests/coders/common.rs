@@ -19,14 +19,67 @@
 
 //! Shared helpers for coder framing and state-backed iterable tests.
 
+use std::collections::HashMap;
 use std::fmt::Debug;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use beam_core::coders::{
     Coder, CoderError, CoderRegistry, Context, DecodeContext, DefaultCoder, PageStream,
-    StateStreamReader, VarIntCoder,
+    StateStreamReader, URN_BOOL, URN_BYTES, URN_DOUBLE, URN_GLOBAL_WINDOW, URN_INTERVAL_WINDOW,
+    URN_STRING_UTF8, URN_VARINT, VarIntCoder,
 };
+use beam_model::pipeline::{Coder as ProtoCoder, FunctionSpec};
+
+/// Sentinel byte appended after an encoded value to check exact read or skip boundaries.
+pub(super) const SENTINEL: u8 = 0xAB;
+
+/// Builds a coder protocol buffer with the given URN, component coder IDs, and payload.
+pub(super) fn proto_coder(urn: &str, components: &[&str], payload: Vec<u8>) -> ProtoCoder {
+    ProtoCoder {
+        spec: Some(FunctionSpec {
+            urn: urn.to_string(),
+            payload,
+        }),
+        component_coder_ids: components.iter().map(|s| (*s).to_string()).collect(),
+    }
+}
+
+/// Returns a coder table holding primitive and window coders for traversal and timer tests.
+pub(super) fn base_proto_coders() -> HashMap<String, ProtoCoder> {
+    HashMap::from([
+        (
+            "varint".to_string(),
+            proto_coder(URN_VARINT, &[], Vec::new()),
+        ),
+        ("bytes".to_string(), proto_coder(URN_BYTES, &[], Vec::new())),
+        (
+            "string".to_string(),
+            proto_coder(URN_STRING_UTF8, &[], Vec::new()),
+        ),
+        ("bool".to_string(), proto_coder(URN_BOOL, &[], Vec::new())),
+        (
+            "double".to_string(),
+            proto_coder(URN_DOUBLE, &[], Vec::new()),
+        ),
+        (
+            "gwindow".to_string(),
+            proto_coder(URN_GLOBAL_WINDOW, &[], Vec::new()),
+        ),
+        (
+            "iwindow".to_string(),
+            proto_coder(URN_INTERVAL_WINDOW, &[], Vec::new()),
+        ),
+    ])
+}
+
+/// Encodes `bytes` with a VarInt byte length prefix (the nested form of bytes and strings).
+pub(super) fn length_prefixed(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    VarIntCoder::encode_varint(i64::try_from(bytes.len()).unwrap(), &mut out).unwrap();
+    out.extend_from_slice(bytes);
+    out
+}
 
 /// Builds the state-backed encoding: inline chunks, a `-1` marker, and a length-prefixed token.
 pub(super) fn state_backed_iterable(inline: &[i64], token: &[u8]) -> Vec<u8> {

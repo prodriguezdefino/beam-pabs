@@ -1,0 +1,739 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+//! Wire-traversal tests for [`skip_coder_value`] and related functions.
+//!
+//! Each skip operation must place the cursor on the exact next byte, so tests check the final
+//! cursor position against a trailing sentinel byte rather than only checking `Ok`.
+
+use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
+
+use beam_core::coders::{
+    Coder, CoderError, Context, ElementMetadata, GlobalWindow, GlobalWindowCoder,
+    ParamWindowedValueCoder, SUPPORTED_CODER_URNS, StringUtf8Coder, URN_BOOL, URN_BYTES,
+    URN_DOUBLE, URN_GLOBAL_WINDOW, URN_INTERVAL_WINDOW, URN_ITERABLE, URN_KV, URN_LENGTH_PREFIX,
+    URN_NULLABLE, URN_PARAM_WINDOWED_VALUE, URN_ROW, URN_STATE_BACKED_ITERABLE, URN_STRING_UTF8,
+    URN_TIMER, URN_VARINT, URN_WINDOWED_VALUE, ValueKind, VarIntCoder, WindowedValue,
+    WindowedValueCoder, extract_row_schema, kv_key_coder_id, skip_coder_value, skip_pane_info,
+};
+use beam_core::schema::{Field, FieldType, Schema};
+use beam_model::pipeline::Coder as ProtoCoder;
+
+use super::common::{SENTINEL, base_proto_coders, length_prefixed, proto_coder, varints};
+
+type CoderSpec<'a> = (&'a str, &'a str, &'a [&'a str]);
+
+fn coders_with(extra: &[CoderSpec<'_>]) -> HashMap<String, ProtoCoder> {
+    let mut coders = base_proto_coders();
+    for &(id, urn, components) in extra {
+        coders.insert(id.to_string(), proto_coder(urn, components, Vec::new()));
+    }
+    coders
+}
+
+/// Asserts that skipping `coder_id` over `body` consumes `body` and stops at the sentinel byte.
+fn assert_skips_exactly(
+    body: &[u8],
+    coder_id: &str,
+    coders: &HashMap<String, ProtoCoder>,
+    nested: bool,
+) {
+    let mut encoded = body.to_vec();
+    encoded.push(SENTINEL);
+
+    let mut cursor = encoded.as_slice();
+    skip_coder_value(&mut cursor, coder_id, coders, nested).expect("skip should succeed");
+    assert_eq!(
+        encoded.len() - cursor.len(),
+        body.len(),
+        "skip of '{coder_id}' stopped at the wrong offset"
+    );
+}
+
+fn assert_invalid_data(err: &std::io::Error, message: &str) {
+    assert_eq!(err.kind(), ErrorKind::InvalidData, "{err}");
+    assert_eq!(err.to_string(), message);
+}
+
+#[test]
+fn primitives_skip_exactly_their_encoding() {
+    let coders = base_proto_coders();
+
+    for (id, body) in [
+        ("varint", vec![0x96, 0x01]),
+        ("double", vec![0x00; 8]),
+        ("bool", vec![0x00]),
+        ("bool", vec![0x01]),
+        ("string", length_prefixed(b"hello")),
+        ("bytes", length_prefixed(b"\x00\x01")),
+        ("gwindow", Vec::new()),
+        ("iwindow", vec![0, 0, 0, 0, 0, 0, 0, 0, 0x0A]),
+    ] {
+        assert_skips_exactly(&body, id, &coders, true);
+    }
+
+    let err = skip_coder_value(&mut [0x02].as_slice(), "bool", &coders, true)
+        .expect_err("non-boolean byte");
+    assert_invalid_data(&err, "Invalid boolean byte: 2");
+}
+
+#[test]
+fn undelimitable_values_consume_whole_stream_and_reject_nested() {
+    let coders = coders_with(&[
+        ("custom", "beam:coder:not_a_real_coder:v1", &[]),
+        ("row", URN_ROW, &[]),
+        ("lp_custom", URN_LENGTH_PREFIX, &["custom"]),
+    ]);
+
+    for (coder_id, encoded) in [
+        ("bytes", &b"no prefix at all"[..]),
+        ("does_not_exist", &[1, 2, 3, 4]),
+        ("custom", &[9, 9, 9]),
+        ("row", &[1, 2, 3]),
+    ] {
+        let mut cursor = encoded;
+        skip_coder_value(&mut cursor, coder_id, &coders, false).expect(coder_id);
+        assert!(cursor.is_empty(), "{coder_id} did not consume slice");
+    }
+
+    for coder_id in ["does_not_exist", "custom", "row"] {
+        let err = skip_coder_value(&mut [1, 2, 3].as_slice(), coder_id, &coders, true)
+            .expect_err(coder_id);
+        assert_eq!(err.kind(), ErrorKind::InvalidData, "{coder_id}: {err}");
+    }
+
+    // WholeStream (nested = false) context forwards through composite wrappers to raw bytes.
+    let ws_coders = coders_with(&[
+        ("kv_ws", URN_KV, &["varint", "bytes"]),
+        ("null_ws", URN_NULLABLE, &["bytes"]),
+        ("wv_ws", URN_WINDOWED_VALUE, &["bytes", "gwindow"]),
+        ("pwv_ws", URN_PARAM_WINDOWED_VALUE, &["bytes", "gwindow"]),
+    ]);
+    for (id, body) in [
+        ("kv_ws", vec![0x07, b'r', b'a', b'w']),
+        ("null_ws", vec![0x01, b'r', b'a', b'w']),
+        (
+            "wv_ws",
+            vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0x0F, b'r', b'a', b'w'],
+        ),
+        ("pwv_ws", vec![b'r', b'a', b'w']),
+    ] {
+        let mut cursor = body.as_slice();
+        skip_coder_value(&mut cursor, id, &ws_coders, false).expect(id);
+        assert!(
+            cursor.is_empty(),
+            "{id} did not forward WholeStream context"
+        );
+    }
+
+    assert_skips_exactly(&length_prefixed(&[9, 9, 9]), "lp_custom", &coders, true);
+}
+
+#[test]
+fn kv_and_nullable_validate_components_and_tags() {
+    let coders = coders_with(&[
+        ("kv", URN_KV, &["string", "varint"]),
+        ("kv_bad", URN_KV, &["varint"]),
+        ("maybe", URN_NULLABLE, &["varint"]),
+        ("nullable_bare", URN_NULLABLE, &[]),
+    ]);
+
+    let mut kv_body = length_prefixed(b"key");
+    kv_body.push(0x07);
+    assert_skips_exactly(&kv_body, "kv", &coders, true);
+    assert_skips_exactly(&[0x00], "maybe", &coders, true);
+    assert_skips_exactly(&[0x01, 0x2A], "maybe", &coders, true);
+
+    let err = skip_coder_value(&mut [0x01].as_slice(), "kv_bad", &coders, true)
+        .expect_err("KV requires two components");
+    assert_eq!(err.kind(), ErrorKind::InvalidData);
+
+    let err = skip_coder_value(&mut [0x02, 0x2A].as_slice(), "maybe", &coders, true)
+        .expect_err("non-boolean nullable tag");
+    assert_invalid_data(&err, "Invalid boolean byte: 2");
+
+    let err = skip_coder_value(&mut [0x01].as_slice(), "nullable_bare", &coders, true)
+        .expect_err("nullable without component");
+    assert_eq!(err.kind(), ErrorKind::InvalidData);
+}
+
+#[test]
+fn iterables_skip_fixed_chunked_state_backed_and_reject_malformed() {
+    let coders = coders_with(&[
+        ("iter", URN_ITERABLE, &["varint"]),
+        ("sb_iter", URN_STATE_BACKED_ITERABLE, &["varint"]),
+        ("iter_bare", URN_ITERABLE, &[]),
+    ]);
+
+    let mut fixed = 3i32.to_be_bytes().to_vec();
+    fixed.extend_from_slice(&[0x01, 0x02, 0x03]);
+    let mut chunked = (-1i32).to_be_bytes().to_vec();
+    chunked.extend_from_slice(&[0x02, 0x01, 0x02, 0x01, 0x03, 0x00]);
+    let mut sb = (-1i32).to_be_bytes().to_vec();
+    sb.extend_from_slice(&[0x01, 0x2A]);
+    sb.extend_from_slice(&varints(&[-1, 3]));
+    sb.extend_from_slice(b"tok");
+    let mut empty_token = (-1i32).to_be_bytes().to_vec();
+    empty_token.extend_from_slice(&[0x01, 0x2A]);
+    empty_token.extend_from_slice(&varints(&[-1, 0]));
+
+    for (id, body) in [
+        ("iter", fixed),
+        ("iter", 0i32.to_be_bytes().to_vec()),
+        ("iter", chunked),
+        ("sb_iter", sb),
+        ("iter", empty_token),
+    ] {
+        assert_skips_exactly(&body, id, &coders, true);
+    }
+
+    let mut bad_chunk = (-1i32).to_be_bytes().to_vec();
+    bad_chunk.extend_from_slice(&varints(&[-2]));
+    let mut neg_tok = (-1i32).to_be_bytes().to_vec();
+    neg_tok.extend_from_slice(&varints(&[-1, -1]));
+    for (label, id, wire, expected) in [
+        (
+            "invalid negative count",
+            "iter",
+            (-2i32).to_be_bytes().to_vec(),
+            "Invalid iterable count: -2",
+        ),
+        (
+            "invalid chunk header",
+            "iter",
+            bad_chunk,
+            "Invalid iterable chunk header: -2",
+        ),
+        (
+            "negative token length",
+            "iter",
+            neg_tok,
+            "Invalid continuation token length: -1",
+        ),
+    ] {
+        let err = skip_coder_value(&mut wire.as_slice(), id, &coders, true).expect_err(label);
+        assert_invalid_data(&err, expected);
+    }
+
+    let mut trunc_tok = (-1i32).to_be_bytes().to_vec();
+    trunc_tok.extend_from_slice(&varints(&[-1, 5]));
+    trunc_tok.extend_from_slice(b"ab");
+    let err = skip_coder_value(&mut trunc_tok.as_slice(), "sb_iter", &coders, true)
+        .expect_err("truncated continuation token");
+    assert_eq!(err.kind(), ErrorKind::UnexpectedEof, "{err}");
+
+    let err = skip_coder_value(
+        &mut 0i32.to_be_bytes().as_slice(),
+        "iter_bare",
+        &coders,
+        true,
+    )
+    .expect_err("missing component");
+    assert_eq!(err.kind(), ErrorKind::InvalidData);
+}
+
+#[test]
+fn windowed_value_skips_fixed_empty_chunked_and_metadata_forms() {
+    let coders = coders_with(&[
+        ("wv", URN_WINDOWED_VALUE, &["varint", "iwindow"]),
+        ("wv_global", URN_WINDOWED_VALUE, &["varint", "gwindow"]),
+        ("wv_str", URN_WINDOWED_VALUE, &["bytes", "gwindow"]),
+        ("wv_no_comp", URN_WINDOWED_VALUE, &[]),
+        ("wv_one_comp", URN_WINDOWED_VALUE, &["varint"]),
+        ("pwv_no_comp", URN_PARAM_WINDOWED_VALUE, &[]),
+    ]);
+
+    let mut fixed = vec![0u8; 8];
+    fixed.extend_from_slice(&2i32.to_be_bytes());
+    fixed.extend_from_slice(&[0u8; 8]);
+    fixed.push(0x0A);
+    fixed.extend_from_slice(&[0u8; 8]);
+    fixed.push(0x0B);
+    fixed.extend_from_slice(&[0x00, 0x2A]);
+
+    let mut no_wins = vec![0x80, 0, 0, 0, 0, 0, 0, 0];
+    no_wins.extend_from_slice(&0i32.to_be_bytes());
+    no_wins.extend_from_slice(&[0x0F, 0x05]);
+
+    let mut chunked = vec![0x80, 0, 0, 0, 0, 0, 0, 0];
+    chunked.extend_from_slice(&(-1i32).to_be_bytes());
+    chunked.push(1);
+    chunked.extend_from_slice(&[0u8; 8]);
+    chunked.extend_from_slice(&[0x0A, 0x00, 0x0F, 0x05]);
+
+    let mut with_meta = Vec::new();
+    WindowedValueCoder::new(StringUtf8Coder)
+        .with_element_metadata()
+        .encode(
+            &WindowedValue::<String, GlobalWindow>::global("abc".to_string(), 5).with_metadata(
+                ElementMetadata {
+                    value_kind: ValueKind::Delete,
+                    ..Default::default()
+                },
+            ),
+            &mut with_meta,
+            Context::Nested,
+        )
+        .unwrap();
+
+    for (id, body) in [
+        ("wv", fixed),
+        ("wv_global", no_wins),
+        ("wv", chunked),
+        ("wv_str", with_meta),
+    ] {
+        assert_skips_exactly(&body, id, &coders, true);
+    }
+
+    let mut bad_count = vec![0x80, 0, 0, 0, 0, 0, 0, 0];
+    bad_count.extend_from_slice(&(-2i32).to_be_bytes());
+    bad_count.extend_from_slice(&[0x0F, 0x05]);
+    let err = skip_coder_value(&mut bad_count.as_slice(), "wv_global", &coders, true)
+        .expect_err("invalid window count");
+    assert_invalid_data(&err, "Invalid iterable count: -2");
+
+    for (label, suffix) in [
+        (
+            "complete continuation",
+            [varints(&[-1, 1]).as_slice(), b"x", &[0x0F, 0x05]].concat(),
+        ),
+        ("truncated continuation", varints(&[-1])),
+        ("huge continuation length", varints(&[-1, 1 << 60])),
+    ] {
+        let mut cont_win = vec![0x80, 0, 0, 0, 0, 0, 0, 0];
+        cont_win.extend_from_slice(&(-1i32).to_be_bytes());
+        cont_win.extend_from_slice(&suffix);
+        let err = skip_coder_value(&mut cont_win.as_slice(), "wv_global", &coders, true)
+            .expect_err(label);
+        assert_eq!(err.kind(), ErrorKind::InvalidData, "{label}: {err}");
+
+        let wv_err = WindowedValueCoder::<i64, _>::new(VarIntCoder)
+            .decode(&mut cont_win.as_slice(), Context::Nested)
+            .expect_err(label);
+        assert!(
+            matches!(wv_err, CoderError::Format(_)),
+            "{label}: expected Format, got {wv_err:?}"
+        );
+
+        let pwv_err = ParamWindowedValueCoder::<i64, _, _>::from_payload(
+            VarIntCoder,
+            &GlobalWindowCoder,
+            &cont_win,
+        )
+        .expect_err(label);
+        assert!(
+            matches!(pwv_err, CoderError::Format(_)),
+            "{label}: expected Format, got {pwv_err:?}"
+        );
+    }
+
+    for id in ["wv_no_comp", "wv_one_comp", "pwv_no_comp"] {
+        let err = skip_coder_value(&mut [0u8; 16].as_slice(), id, &coders, true).expect_err(id);
+        assert_eq!(err.kind(), ErrorKind::InvalidData, "{id}: {err}");
+    }
+}
+
+#[test]
+fn pane_info_length_depends_on_its_leading_byte() {
+    for body in [
+        &[0x00][..],
+        &[0x10, 0x05],
+        &[0x28, 0x05, 0x06],
+        &[0x80, 0x02, 0xAA, 0xBB],
+        &[0x90, 0x05, 0x02, 0xAA, 0xBB],
+    ] {
+        let mut encoded = body.to_vec();
+        encoded.push(SENTINEL);
+        let mut cursor = encoded.as_slice();
+        skip_pane_info(&mut cursor).expect("pane info should skip");
+        assert_eq!(
+            encoded.len() - cursor.len(),
+            body.len(),
+            "pane byte {:#04x}",
+            body[0]
+        );
+    }
+
+    skip_pane_info(&mut [0x30, 0x05, 0x06].as_slice())
+        .expect_err("undefined pane encoding must fail");
+}
+
+#[test]
+fn timer_skips_set_clear_chunked_windows_and_rejects_malformed() {
+    let coders = coders_with(&[
+        ("timer", URN_TIMER, &["string", "gwindow"]),
+        ("timer_no_comp", URN_TIMER, &[]),
+        ("timer_one_comp", URN_TIMER, &["string"]),
+    ]);
+
+    // Set timers with NO_FIRING, Late panes (1 or 2 indices), and 0x80 metadata blob.
+    for pane in [
+        &[0x0F][..],
+        &[0x1A, 0x02],
+        &[0x2A, 0x02, 0x01],
+        &[0x9A, 0x02, 0x02, 0xAA, 0xBB],
+    ] {
+        let mut set = length_prefixed(b"key");
+        set.extend_from_slice(&length_prefixed(b"tag"));
+        set.extend_from_slice(&1i32.to_be_bytes());
+        set.push(0x00);
+        set.extend_from_slice(&[0u8; 16]);
+        set.extend_from_slice(pane);
+        assert_skips_exactly(&set, "timer", &coders, true);
+    }
+
+    let mut cleared = length_prefixed(b"key");
+    cleared.extend_from_slice(&length_prefixed(b"tag"));
+    cleared.extend_from_slice(&(-1i32).to_be_bytes());
+    cleared.extend_from_slice(&[0x01, 0x00, 0x01]);
+    assert_skips_exactly(&cleared, "timer", &coders, true);
+
+    let mut bad_clear = length_prefixed(b"key");
+    bad_clear.extend_from_slice(&length_prefixed(b"tag"));
+    bad_clear.extend_from_slice(&1i32.to_be_bytes());
+    bad_clear.push(0x02);
+    let err = skip_coder_value(&mut bad_clear.as_slice(), "timer", &coders, true)
+        .expect_err("non-boolean clear byte");
+    assert_invalid_data(&err, "Invalid boolean byte: 2");
+
+    let mut bad_win = length_prefixed(b"key");
+    bad_win.extend_from_slice(&length_prefixed(b"tag"));
+    bad_win.extend_from_slice(&i32::MIN.to_be_bytes());
+    bad_win.push(0x01);
+    let err = skip_coder_value(&mut bad_win.as_slice(), "timer", &coders, true)
+        .expect_err("invalid negative window count");
+    assert_invalid_data(&err, "Invalid iterable count: -2147483648");
+
+    // Continuation tokens in timer windows fail fast with InvalidData even if truncated.
+    for (label, suffix) in [
+        (
+            "complete continuation",
+            [varints(&[-1, 1]).as_slice(), b"x", &[0x01]].concat(),
+        ),
+        ("truncated continuation", varints(&[-1])),
+        ("huge continuation length", varints(&[-1, 1 << 60])),
+    ] {
+        let mut cont_timer = length_prefixed(b"key");
+        cont_timer.extend_from_slice(&length_prefixed(b"tag"));
+        cont_timer.extend_from_slice(&(-1i32).to_be_bytes());
+        cont_timer.extend_from_slice(&suffix);
+        let err =
+            skip_coder_value(&mut cont_timer.as_slice(), "timer", &coders, true).expect_err(label);
+        assert_eq!(err.kind(), ErrorKind::InvalidData, "{label}: {err}");
+    }
+
+    for id in ["timer_no_comp", "timer_one_comp"] {
+        let err = skip_coder_value(&mut [0u8; 8].as_slice(), id, &coders, true).expect_err(id);
+        assert_eq!(err.kind(), ErrorKind::InvalidData, "{id}: {err}");
+    }
+}
+
+#[test]
+fn supported_coder_urns_are_unique_and_handled_in_nested_skip() {
+    let unique: HashSet<&str> = SUPPORTED_CODER_URNS.iter().copied().collect();
+    assert_eq!(unique.len(), SUPPORTED_CODER_URNS.len(), "duplicate URNs");
+
+    let coders = coders_with(&[
+        ("lp", URN_LENGTH_PREFIX, &["varint"]),
+        ("kv", URN_KV, &["varint", "varint"]),
+        ("iter", URN_ITERABLE, &["varint"]),
+        ("sb_iter", URN_STATE_BACKED_ITERABLE, &["varint"]),
+        ("nullable", URN_NULLABLE, &["varint"]),
+        ("wv", URN_WINDOWED_VALUE, &["varint", "gwindow"]),
+        ("pwv", URN_PARAM_WINDOWED_VALUE, &["varint", "gwindow"]),
+        ("timer", URN_TIMER, &["varint", "gwindow"]),
+    ]);
+
+    let samples: HashMap<&str, (&str, Vec<u8>)> = HashMap::from([
+        (URN_BYTES, ("bytes", length_prefixed(b"a"))),
+        (URN_BOOL, ("bool", vec![1])),
+        (URN_STRING_UTF8, ("string", length_prefixed(b"a"))),
+        (URN_VARINT, ("varint", vec![1])),
+        (URN_DOUBLE, ("double", vec![0; 8])),
+        (URN_KV, ("kv", vec![1, 2])),
+        (URN_ITERABLE, ("iter", 0i32.to_be_bytes().to_vec())),
+        (
+            URN_STATE_BACKED_ITERABLE,
+            ("sb_iter", 0i32.to_be_bytes().to_vec()),
+        ),
+        (URN_LENGTH_PREFIX, ("lp", length_prefixed(&[1]))),
+        (URN_GLOBAL_WINDOW, ("gwindow", Vec::new())),
+        (
+            URN_INTERVAL_WINDOW,
+            ("iwindow", vec![0, 0, 0, 0, 0, 0, 0, 0, 1]),
+        ),
+        (URN_NULLABLE, ("nullable", vec![0])),
+        (
+            URN_WINDOWED_VALUE,
+            ("wv", vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0F, 1]),
+        ),
+        (URN_PARAM_WINDOWED_VALUE, ("pwv", vec![1])),
+        (URN_TIMER, ("timer", vec![1, 0, 0, 0, 0, 0, 1])),
+    ]);
+
+    for urn in SUPPORTED_CODER_URNS {
+        let (id, body) = samples
+            .get(urn)
+            .unwrap_or_else(|| panic!("missing test sample for advertised URN {urn}"));
+        assert_skips_exactly(body, id, &coders, true);
+    }
+}
+
+#[test]
+fn kv_key_coder_id_and_extract_row_schema_unwrap_and_reject_invalid_graphs() {
+    let schema = Schema::new(vec![
+        Field::new("id", FieldType::int64()),
+        Field::new("name", FieldType::string()),
+    ]);
+    let mut coders = coders_with(&[
+        ("kv", URN_KV, &["string", "varint"]),
+        ("kv_one", URN_KV, &["string"]),
+        ("wv_kv", URN_WINDOWED_VALUE, &["kv", "gwindow"]),
+        ("pwv_kv", URN_PARAM_WINDOWED_VALUE, &["kv", "gwindow"]),
+        ("lp_wv_kv", URN_LENGTH_PREFIX, &["wv_kv"]),
+        ("lp_pwv_kv", URN_LENGTH_PREFIX, &["pwv_kv"]),
+        ("lp_kv", URN_LENGTH_PREFIX, &["kv"]),
+        ("wv_lp_kv", URN_WINDOWED_VALUE, &["lp_kv", "gwindow"]),
+        ("wv_novalue", URN_WINDOWED_VALUE, &["varint", "gwindow"]),
+        ("kv_bare", URN_KV, &[]),
+        ("lp_cyc", URN_LENGTH_PREFIX, &["lp_cyc"]),
+        ("wv_row", URN_WINDOWED_VALUE, &["lp_row", "gwindow"]),
+        ("lp_row", URN_LENGTH_PREFIX, &["null_row"]),
+        ("null_row", URN_NULLABLE, &["row"]),
+        ("row_empty", URN_ROW, &[]),
+        ("lp_empty", URN_LENGTH_PREFIX, &[]),
+        ("cyc_a", URN_LENGTH_PREFIX, &["cyc_b"]),
+        ("cyc_b", URN_NULLABLE, &["cyc_a"]),
+    ]);
+    coders.insert(
+        "row".to_string(),
+        proto_coder(URN_ROW, &[], schema.to_proto_bytes()),
+    );
+    coders.insert(
+        "row_corrupt".to_string(),
+        proto_coder(URN_ROW, &[], vec![0xFF; 3]),
+    );
+
+    for id in ["kv", "wv_kv", "pwv_kv", "lp_wv_kv", "lp_pwv_kv"] {
+        assert_eq!(kv_key_coder_id(id, &coders), Some("string"), "{id}");
+    }
+    for id in [
+        "missing",
+        "varint",
+        "wv_novalue",
+        "kv_bare",
+        "kv_one",
+        "lp_kv",
+        "wv_lp_kv",
+        "lp_cyc",
+    ] {
+        assert_eq!(kv_key_coder_id(id, &coders), None, "{id}");
+    }
+
+    assert_eq!(
+        extract_row_schema("wv_row", &coders).as_deref(),
+        Some(&schema)
+    );
+    for id in [
+        "missing",
+        "varint",
+        "row_empty",
+        "row_corrupt",
+        "lp_empty",
+        "cyc_a",
+    ] {
+        assert!(extract_row_schema(id, &coders).is_none(), "{id}");
+    }
+}
+
+fn nested_chain(
+    coders: &mut HashMap<String, ProtoCoder>,
+    name: &str,
+    levels: usize,
+    wrap: impl Fn(&str) -> ProtoCoder,
+) {
+    for level in 0..levels {
+        let inner = if level + 1 == levels {
+            "varint".to_string()
+        } else {
+            format!("{name}{}", level + 1)
+        };
+        coders.insert(format!("{name}{level}"), wrap(&inner));
+    }
+}
+
+#[test]
+fn every_recursive_path_is_bounded_by_the_depth_guard() {
+    let repeat = |pattern: &[u8]| -> Vec<u8> { pattern.repeat(100) };
+    let ts_one_win = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    struct CycleCase<'a> {
+        path: &'a str,
+        root: &'a str,
+        extra: &'a [CoderSpec<'a>],
+        data: Vec<u8>,
+        culprit: &'a str,
+    }
+    let cases = [
+        CycleCase {
+            path: "nullable cycle",
+            root: "a",
+            extra: &[("a", URN_NULLABLE, &["b"]), ("b", URN_NULLABLE, &["a"])],
+            data: repeat(&[0x01]),
+            culprit: "b",
+        },
+        CycleCase {
+            path: "fixed iterable cycle",
+            root: "it",
+            extra: &[("it", URN_ITERABLE, &["it"])],
+            data: repeat(&1i32.to_be_bytes()),
+            culprit: "it",
+        },
+        CycleCase {
+            path: "chunked iterable cycle",
+            root: "it",
+            extra: &[("it", URN_ITERABLE, &["it"])],
+            data: repeat(&[0xFF, 0xFF, 0xFF, 0xFF, 0x01]),
+            culprit: "it",
+        },
+        CycleCase {
+            path: "kv key cycle",
+            root: "kv",
+            extra: &[("kv", URN_KV, &["kv", "varint"])],
+            data: repeat(&[0x01]),
+            culprit: "kv",
+        },
+        CycleCase {
+            path: "kv value cycle",
+            root: "kv",
+            extra: &[("kv", URN_KV, &["varint", "kv"])],
+            data: repeat(&[0x00]),
+            culprit: "varint",
+        },
+        CycleCase {
+            path: "windowed value window cycle",
+            root: "wv",
+            extra: &[("wv", URN_WINDOWED_VALUE, &["varint", "wv"])],
+            data: repeat(&ts_one_win),
+            culprit: "wv",
+        },
+        CycleCase {
+            path: "windowed value element cycle",
+            root: "wv",
+            extra: &[("wv", URN_WINDOWED_VALUE, &["wv", "gwindow"])],
+            data: repeat(&[ts_one_win.as_slice(), &[0x0F]].concat()),
+            culprit: "gwindow",
+        },
+        CycleCase {
+            path: "timer window cycle",
+            root: "t",
+            extra: &[("t", URN_TIMER, &["varint", "t"])],
+            data: repeat(&[0x00, 0x00, 0, 0, 0, 1]),
+            culprit: "varint",
+        },
+    ];
+    for case in cases {
+        let coders = coders_with(case.extra);
+        let err = skip_coder_value(&mut case.data.as_slice(), case.root, &coders, true)
+            .expect_err(case.path);
+        assert_invalid_data(
+            &err,
+            &format!("coder '{}' nests deeper than 64 levels", case.culprit),
+        );
+    }
+
+    // These coders recurse before reading a byte, so use finite chains rather than cycles.
+    let mut coders = base_proto_coders();
+    nested_chain(&mut coders, "p", 70, |inner| {
+        proto_coder(URN_PARAM_WINDOWED_VALUE, &[inner], Vec::new())
+    });
+    nested_chain(&mut coders, "tk", 70, |inner| {
+        proto_coder(URN_TIMER, &[inner, "gwindow"], Vec::new())
+    });
+    let mut timer_data = vec![0x07];
+    timer_data.extend([0x00, 0, 0, 0, 0, 0x01].repeat(70));
+    for (root, data, culprit) in [("p0", vec![0x07], "p65"), ("tk0", timer_data, "tk65")] {
+        let err = skip_coder_value(&mut data.as_slice(), root, &coders, true).expect_err(root);
+        assert_invalid_data(
+            &err,
+            &format!("coder '{culprit}' nests deeper than 64 levels"),
+        );
+    }
+
+    // An acyclic binary KV DAG over GlobalWindow hits the shared empty-step cap directly,
+    // across iterable elements (no per-element reset), and across chained composites (no
+    // composite-exit reset on a single consumed byte).
+    let mut dag = base_proto_coders();
+    for level in 0..64 {
+        let child = if level == 63 {
+            "gwindow".to_string()
+        } else {
+            format!("dag{}", level + 1)
+        };
+        dag.insert(
+            format!("dag{level}"),
+            proto_coder(URN_KV, &[&child, &child], Vec::new()),
+        );
+    }
+    // dag55 has 9 KV levels over gwindow: 2^10 - 1 = 1,023 empty steps per invocation.
+    dag.insert(
+        "iter_dag".to_string(),
+        proto_coder(URN_ITERABLE, &["dag55"], Vec::new()),
+    );
+    dag.insert(
+        "kv_inner".to_string(),
+        proto_coder(URN_KV, &["varint", "dag55"], Vec::new()),
+    );
+    dag.insert(
+        "kv_outer".to_string(),
+        proto_coder(URN_KV, &["kv_inner", "dag55"], Vec::new()),
+    );
+
+    // Positive controls: a single 9-level invocation stays at 1,023 <= 1,024 empty steps.
+    for (label, root, wire) in [
+        ("single 9-level DAG", "dag55", Vec::new()),
+        (
+            "1-element iterable over 9-level DAG",
+            "iter_dag",
+            1i32.to_be_bytes().to_vec(),
+        ),
+        ("single inner KV over 9-level DAG", "kv_inner", vec![0x00]),
+    ] {
+        let mut cursor = wire.as_slice();
+        skip_coder_value(&mut cursor, root, &dag, true).expect(label);
+        assert!(cursor.is_empty(), "{label} left trailing bytes");
+    }
+
+    for (label, root, wire) in [
+        ("64-level binary KV DAG", "dag0", Vec::new()),
+        (
+            "iterable amplification over 9-level DAG",
+            "iter_dag",
+            2i32.to_be_bytes().to_vec(),
+        ),
+        ("composite-exit reset amplification", "kv_outer", vec![0x00]),
+    ] {
+        let err = skip_coder_value(&mut wire.as_slice(), root, &dag, true).expect_err(label);
+        assert_eq!(err.kind(), ErrorKind::InvalidData, "{label}: {err}");
+        assert!(
+            err.to_string().contains("empty skip steps"),
+            "{label}: {err}"
+        );
+    }
+}

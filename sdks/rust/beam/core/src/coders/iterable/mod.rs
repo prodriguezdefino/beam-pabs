@@ -25,7 +25,10 @@ mod state;
 
 #[doc(hidden)]
 pub use state::decode_iterable_with_state;
-pub(super) use state::{MAX_EMPTY_ELEMENTS, decode_inline_iterable, skip_iterable};
+pub(super) use state::{
+    MAX_EMPTY_ELEMENTS, decode_inline_iterable, decode_strict_inline_iterable, skip_iterable,
+    skip_iterable_io,
+};
 
 use std::fmt;
 use std::iter::FusedIterator;

@@ -27,9 +27,10 @@ use std::time::Duration;
 use crate::Instant;
 
 use super::composite::encode_iterable_elements;
+use super::iterable::decode_strict_inline_iterable;
 use super::metadata::ElementMetadata;
 use super::pane::PaneInfo;
-use super::standard::{VarIntCoder, decode_iterable, encode_timestamp, read_timestamp};
+use super::standard::{VarIntCoder, encode_timestamp, read_timestamp};
 use super::traits::{Coder, CoderError, Context};
 use super::{URN_GLOBAL_WINDOW, URN_INTERVAL_WINDOW, URN_PARAM_WINDOWED_VALUE, URN_WINDOWED_VALUE};
 
@@ -280,7 +281,8 @@ impl<W> WindowedValue<(), W> {
         window_coder: &WC,
     ) -> Result<Self, CoderError> {
         let timestamp_millis = read_timestamp(input)?;
-        let windows = decode_iterable(input, |i| window_coder.decode(i, Context::Nested))?;
+        let windows =
+            decode_strict_inline_iterable(input, |i| window_coder.decode(i, Context::Nested))?;
 
         let (pane, has_metadata) = PaneInfo::decode(input)?;
         let metadata = has_metadata

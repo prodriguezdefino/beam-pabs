@@ -22,7 +22,7 @@ use std::iter;
 
 use super::{BeamIterable, PageStream, StateStreamReader};
 use crate::coders::URN_STATE_BACKED_ITERABLE;
-use crate::coders::standard::{VarIntCoder, read_be_i32, take_bytes};
+use crate::coders::standard::{VarIntCoder, cautious_reserve_count, read_be_i32, take_bytes};
 use crate::coders::traits::CoderError;
 
 /// Caps per-iterable element count when an element coder reads or writes no bytes (for example
@@ -37,80 +37,147 @@ fn state_backed_iterable_message(decoded_so_far: usize) -> String {
     )
 }
 
+const EMPTY_LIMIT_MSG: &str = "empty-encoded iterable element count exceeds limit 1024";
+const _: () = assert!(MAX_EMPTY_ELEMENTS == 1024);
+
+/// Error type produced while walking a wire iterable without wrapping `io::Error` in
+/// [`CoderError`] on hot skip and decode paths.
+trait IterableError: From<io::Error> {
+    fn format(message: String) -> Self;
+    fn format_static(message: &'static str) -> Self;
+}
+
+impl IterableError for CoderError {
+    fn format(message: String) -> Self {
+        Self::Format(message)
+    }
+
+    fn format_static(message: &'static str) -> Self {
+        Self::Format(message.to_string())
+    }
+}
+
+impl IterableError for io::Error {
+    fn format(message: String) -> Self {
+        io::Error::new(io::ErrorKind::InvalidData, message)
+    }
+
+    fn format_static(message: &'static str) -> Self {
+        io::Error::new(io::ErrorKind::InvalidData, message)
+    }
+}
+
 /// Runs `on_element` `count` times, stopping if empty-encoded elements exceed
 /// `MAX_EMPTY_ELEMENTS` across the iterable or the callback replaces the slice with a longer one.
-fn walk_elements<A>(
+fn walk_elements<A, E: IterableError>(
     input: &mut &[u8],
-    count: usize,
+    count: u64,
     empty_elements: &mut usize,
     acc: &mut A,
-    mut on_element: impl FnMut(&mut A, &mut &[u8]) -> Result<(), CoderError>,
-) -> Result<(), CoderError> {
+    mut on_element: impl FnMut(&mut A, &mut &[u8]) -> Result<(), E>,
+) -> Result<(), E> {
     for _ in 0..count {
         let before = input.len();
         on_element(acc, input)?;
         let after = input.len();
         if after > before {
-            return Err(CoderError::Format(
-                "iterable element decoder replaced input with a longer slice".to_string(),
+            return Err(E::format_static(
+                "iterable element decoder replaced input with a longer slice",
             ));
         }
         if after == before {
             *empty_elements += 1;
             if *empty_elements > MAX_EMPTY_ELEMENTS {
-                return Err(CoderError::Format(format!(
-                    "empty-encoded iterable element count exceeds limit {MAX_EMPTY_ELEMENTS}"
-                )));
+                return Err(E::format_static(EMPTY_LIMIT_MSG));
             }
         }
     }
     Ok(())
 }
 
+/// Converts a signed wire byte length to `usize`, separating negative lengths (`Format`) from
+/// positive lengths above `usize::MAX` (`UnexpectedEof`) so 32-bit and 64-bit targets match.
+fn wire_len_to_usize<E: IterableError>(raw_len: i64, label: &str) -> Result<usize, E> {
+    if raw_len < 0 {
+        return Err(E::format(format!("Invalid {label}: {raw_len}")));
+    }
+    usize::try_from(raw_len).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!("{label} {raw_len} exceeds remaining input"),
+        )
+        .into()
+    })
+}
+
 /// Parses one fixed-count, chunked, or state-backed iterable framing and returns any
-/// continuation token bytes.
-fn walk_iterable<'a, A>(
+/// continuation token bytes. Rejects `-1` continuation headers immediately when
+/// `allow_continuation` is `false`.
+fn walk_iterable<'a, A, E: IterableError>(
     input: &mut &'a [u8],
+    allow_continuation: bool,
     acc: &mut A,
     mut on_block_len: impl FnMut(&mut A, usize, usize),
-    mut on_element: impl FnMut(&mut A, &mut &[u8]) -> Result<(), CoderError>,
-) -> Result<Option<&'a [u8]>, CoderError> {
-    let mut empty_elements = 0usize;
+    on_element: impl FnMut(&mut A, &mut &[u8]) -> Result<(), E>,
+) -> Result<Option<&'a [u8]>, E> {
     let raw_count = read_be_i32(input)?;
-    if raw_count >= 0 {
-        let count = usize::try_from(raw_count)
-            .map_err(|_| CoderError::Format(format!("Invalid iterable count: {raw_count}")))?;
-        on_block_len(acc, count, input.len());
-        walk_elements(input, count, &mut empty_elements, acc, on_element)?;
-        return Ok(None);
+    match u32::try_from(raw_count) {
+        Ok(count) => {
+            on_block_len(
+                acc,
+                usize::try_from(count).unwrap_or(usize::MAX),
+                input.len(),
+            );
+            let mut empty_elements = 0usize;
+            walk_elements(
+                input,
+                u64::from(count),
+                &mut empty_elements,
+                acc,
+                on_element,
+            )?;
+            Ok(None)
+        }
+        Err(_) if raw_count == -1 => {
+            walk_chunked_iterable(input, allow_continuation, acc, on_block_len, on_element)
+        }
+        Err(_) => Err(E::format(format!("Invalid iterable count: {raw_count}"))),
     }
-    if raw_count != -1 {
-        return Err(CoderError::Format(format!(
-            "Invalid iterable count: {raw_count}"
-        )));
-    }
+}
+
+/// Parses a chunked (`-1`) or state-backed iterable after its `-1` length prefix.
+fn walk_chunked_iterable<'a, A, E: IterableError>(
+    input: &mut &'a [u8],
+    allow_continuation: bool,
+    acc: &mut A,
+    mut on_block_len: impl FnMut(&mut A, usize, usize),
+    mut on_element: impl FnMut(&mut A, &mut &[u8]) -> Result<(), E>,
+) -> Result<Option<&'a [u8]>, E> {
+    let mut empty_elements = 0usize;
     loop {
         match VarIntCoder::decode_varint(input)? {
             0 => return Ok(None),
             -1 => {
+                if !allow_continuation {
+                    return Err(E::format_static(
+                        "inline iterable cannot carry a continuation token",
+                    ));
+                }
                 let raw_len = VarIntCoder::decode_varint(input)?;
-                let token_len = usize::try_from(raw_len).map_err(|_| {
-                    CoderError::Format(format!("Invalid continuation token length: {raw_len}"))
-                })?;
+                let token_len = wire_len_to_usize::<E>(raw_len, "continuation token length")?;
                 return Ok(Some(take_bytes(input, token_len)?));
             }
-            n if n < 0 => {
-                return Err(CoderError::Format(format!(
-                    "Invalid iterable chunk header: {n}"
-                )));
-            }
-            n => {
-                let chunk_len = usize::try_from(n).map_err(|_| {
-                    CoderError::Format(format!("Invalid iterable chunk header: {n}"))
-                })?;
-                on_block_len(acc, chunk_len, input.len());
-                walk_elements(input, chunk_len, &mut empty_elements, acc, &mut on_element)?;
-            }
+            n => match u64::try_from(n) {
+                Ok(chunk_len) => {
+                    on_block_len(
+                        acc,
+                        usize::try_from(chunk_len).unwrap_or(usize::MAX),
+                        input.len(),
+                    );
+                    walk_elements(input, chunk_len, &mut empty_elements, acc, &mut on_element)?;
+                }
+                Err(_) => return Err(E::format(format!("Invalid iterable chunk header: {n}"))),
+            },
         }
     }
 }
@@ -121,8 +188,54 @@ pub(in crate::coders) fn skip_iterable(
     input: &mut &[u8],
     skip_element: impl Fn(&mut &[u8]) -> Result<(), CoderError>,
 ) -> Result<(), CoderError> {
-    walk_iterable(input, &mut (), |(), _, _| {}, |(), i| skip_element(i))?;
+    walk_iterable(input, true, &mut (), |(), _, _| {}, |(), i| skip_element(i))?;
     Ok(())
+}
+
+/// Skips one wire iterable for `io::Error` callers, rejecting continuation headers immediately
+/// when `allow_continuation` is `false`.
+pub(in crate::coders) fn skip_iterable_io(
+    input: &mut &[u8],
+    allow_continuation: bool,
+    mut skip_element: impl FnMut(&mut &[u8]) -> Result<(), io::Error>,
+) -> Result<(), io::Error> {
+    walk_iterable(
+        input,
+        allow_continuation,
+        &mut (),
+        |(), _, _| {},
+        |(), i| skip_element(i),
+    )?;
+    Ok(())
+}
+
+/// Decodes an inline (fixed-count or chunked) iterable, rejecting continuation headers
+/// immediately.
+fn decode_strict_iterable<T, E: IterableError>(
+    input: &mut &[u8],
+    mut decode_element: impl FnMut(&mut &[u8]) -> Result<T, E>,
+) -> Result<Vec<T>, E> {
+    let mut result = Vec::new();
+    walk_iterable::<_, E>(
+        input,
+        false,
+        &mut result,
+        |buf, n, remaining| buf.reserve(cautious_reserve_count::<T>(n, remaining)),
+        |buf, i| {
+            buf.push(decode_element(i)?);
+            Ok(())
+        },
+    )?;
+    Ok(result)
+}
+
+/// Decodes an inline (fixed-count or chunked) iterable for `CoderError` callers, rejecting
+/// continuation headers immediately with `CoderError::Format`.
+pub(in crate::coders) fn decode_strict_inline_iterable<T>(
+    input: &mut &[u8],
+    decode_element: impl FnMut(&mut &[u8]) -> Result<T, CoderError>,
+) -> Result<Vec<T>, CoderError> {
+    decode_strict_iterable(input, decode_element)
 }
 
 /// Decodes a fixed-count or chunked iterable without a state channel.
@@ -145,12 +258,13 @@ pub(super) fn read_iterable_prefix<'a, T>(
     mut decode_element: impl FnMut(&mut &[u8]) -> Result<T, CoderError>,
 ) -> Result<(Vec<T>, Option<&'a [u8]>), CoderError> {
     let mut prefix = Vec::new();
-    let token = walk_iterable(
+    let token = walk_iterable::<_, CoderError>(
         input,
+        true,
         &mut prefix,
         // `n` is the upcoming block's count from the wire; cap each reservation to bound
         // hostile counts while keeping `Vec::reserve` geometric growth across chunks.
-        |buf, n, remaining| buf.reserve(n.min(remaining).min(1024)),
+        |buf, n, remaining| buf.reserve(cautious_reserve_count::<T>(n, remaining)),
         |buf, i| {
             buf.push(decode_element(i)?);
             Ok(())

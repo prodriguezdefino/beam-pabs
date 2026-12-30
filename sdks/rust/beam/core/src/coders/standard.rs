@@ -49,6 +49,19 @@ pub(super) fn read_array<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], s
     Ok(buf)
 }
 
+/// Reads one strict Beam boolean wire byte (`0` is false, `1` is true, other bytes fail).
+pub(super) fn read_bool_byte(input: &mut &[u8]) -> Result<bool, std::io::Error> {
+    let [byte] = read_array(input)?;
+    match byte {
+        0 => Ok(false),
+        1 => Ok(true),
+        other => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("Invalid boolean byte: {other}"),
+        )),
+    }
+}
+
 /// Encodes big-endian milliseconds with the sign bit flipped, so byte order matches time order.
 pub(super) const fn encode_timestamp(millis: i64) -> [u8; 8] {
     ((millis as u64) ^ (1 << 63)).to_be_bytes()
@@ -82,8 +95,23 @@ pub(super) fn write_count(len: usize, output: &mut Vec<u8>) -> Result<(), CoderE
 
 /// Reads a varint length prefix. A negative length is an error, not a huge `usize`.
 pub(super) fn read_varint_len(input: &mut &[u8]) -> Result<usize, CoderError> {
-    let len = VarIntCoder::decode_varint(input)?;
-    usize::try_from(len).map_err(|_| CoderError::Format(format!("Negative length: {len}")))
+    let raw_len = VarIntCoder::decode_varint(input)?;
+    if raw_len < 0 {
+        return Err(CoderError::Format(format!("Negative length: {raw_len}")));
+    }
+    usize::try_from(raw_len).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            format!("length {raw_len} exceeds remaining input"),
+        )
+        .into()
+    })
+}
+
+/// Reads a varint-length-prefixed byte slice from `input` without copying.
+pub(super) fn read_nested_bytes<'a>(input: &mut &'a [u8]) -> Result<&'a [u8], CoderError> {
+    let len = read_varint_len(input)?;
+    Ok(take_bytes(input, len)?)
 }
 
 /// Writes a byte payload, with a varint length prefix in `Nested` context.
@@ -509,6 +537,22 @@ impl DefaultCoder for i32 {
     fn register_coder<R: CoderRegistry + ?Sized>(registry: &R) -> String {
         registry.register_coder(URN_VARINT, Vec::new())
     }
+}
+
+/// Caps upfront collection pre-allocation at 1 MiB, matching `serde`'s cautious size hint.
+///
+/// This bounds hostile wire counts while letting large valid collections avoid repeated copies.
+const MAX_INITIAL_RESERVE_BYTES: usize = 1024 * 1024;
+
+/// Returns a bounded initial element count to reserve for a wire collection of `T`.
+pub(crate) fn cautious_reserve_count<T>(declared: usize, max_elements: usize) -> usize {
+    let elem_size = size_of::<T>();
+    if elem_size == 0 {
+        return 0;
+    }
+    declared
+        .min(max_elements)
+        .min(MAX_INITIAL_RESERVE_BYTES / elem_size)
 }
 
 /// Coder for the unit type `()`. It uses the bytes coder URN and encodes an empty payload.
