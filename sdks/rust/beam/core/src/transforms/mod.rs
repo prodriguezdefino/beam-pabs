@@ -31,14 +31,19 @@ use crate::values::{PInput, POutput};
 
 pub mod display_data;
 pub(crate) mod dofn;
+pub(crate) mod failure;
 pub(crate) mod handler;
 mod impulse;
 
+#[cfg(feature = "derive")]
+pub use beam_derive::{Outputs, Register};
 pub use dofn::{
-    BagState, BundleWindows, DEFAULT_FINALIZER_EXPIRY, Finalizer, FinishBundleContext,
-    FinishOutput, MapState, MultimapState, OrderedListState, OutputBuilder, Outputs,
-    ProcessContext, SetState, StateRowSchemas, ValueState, WithFinalizer,
+    BagState, BundleWindows, DEFAULT_FINALIZER_EXPIRY, DoFn, DoFnInput, Finalizer,
+    FinishBundleContext, FinishOutput, IntoParDoFn, MapState, MultimapState, OrderedListState,
+    OutputBuilder, Outputs, ParDo, ProcessContext, SetState, StateRowSchemas, ValueState, Windowed,
+    WithFinalizer,
 };
+pub use failure::{Failure, FailureCoder, WithFailures};
 pub(crate) use handler::{BundleHandler, ElementSink, HandlerInstance, TransformFn, TypedElement};
 pub use impulse::Impulse;
 

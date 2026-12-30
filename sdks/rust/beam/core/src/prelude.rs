@@ -39,11 +39,17 @@ pub use crate::runners::{JobState, PipelineResult};
 #[cfg(feature = "derive")]
 pub use crate::schema::BeamEnum;
 pub use crate::schema::{BeamRow, Row, Schema};
+pub use crate::time::Instant;
+#[cfg(feature = "derive")]
+pub use crate::transforms::Register;
 pub use crate::transforms::{
-    BagState, FinishBundleContext, MapState, MultimapState, OrderedListState, PTransform,
-    ProcessContext, SetState, ValueState,
+    BagState, DoFn, Failure, FinishBundleContext, MapState, MultimapState, OrderedListState,
+    Outputs, PTransform, ParDo, ProcessContext, SetState, ValueState, Windowed, WithFailures,
 };
-pub use crate::values::{PBegin, PCollection, PCollectionList, PCollectionView, PDone};
+pub use crate::values::{
+    AnySideInput, IntoSideInputs, IsBounded, IterView, MultimapView, PBegin, PCollection,
+    PCollectionList, PDone, SideDict, SideInputs, SideIter, SideMap, SingletonView,
+};
 pub use crate::windowing::{
     AccumulationMode, BoundedWindow, FixedWindows, GlobalWindows, IntervalWindow, Sessions,
     SlidingWindows, Trigger, WindowFn, WindowInto,

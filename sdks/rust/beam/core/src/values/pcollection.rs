@@ -30,7 +30,7 @@ use super::pvalue::{PInput, POutput};
 use crate::coders::extract_row_schema;
 use crate::pipeline::Pipeline;
 use crate::pipeline::graph::PipelineInner;
-use crate::schema::{Row, Schema};
+use crate::schema::{Row, RowElement, Schema};
 use crate::transforms::PTransform;
 use beam_model::pipeline as proto;
 
@@ -182,14 +182,10 @@ impl<T: 'static> PCollection<T> {
         let coder_id = self.live_coder_id(&lock);
         extract_row_schema(coder_id, &lock.components.coders)
     }
-}
 
-impl PCollection<Row> {
-    /// Replaces the coder with a `beam:coder:row:v1` coder that carries `schema`. Call it
-    /// before a Row PCollection crosses into another SDK, which reads the field layout from
-    /// the coder payload, not from the elements.
-    pub fn with_row_schema(mut self, schema: &Schema) -> Self {
-        self.coder_id = self.pipeline.register_row_coder(schema);
+    /// Replaces the coder of this PCollection in the pipeline graph. The coder must encode `T`.
+    /// Call it only on the output of the transform that is being expanded.
+    pub(crate) fn with_coder_id(mut self, coder_id: String) -> Self {
         if let Some(pcoll) = self
             .pipeline
             .lock()
@@ -197,9 +193,41 @@ impl PCollection<Row> {
             .pcollections
             .get_mut(&self.id)
         {
-            pcoll.coder_id = self.coder_id.clone();
+            pcoll.coder_id.clone_from(&coder_id);
         }
+        self.coder_id = coder_id;
         self
+    }
+}
+
+impl PCollection<RowElement> {
+    /// The same PCollection, with each element as a [`Row`]. The coder stays the same.
+    pub fn as_rows(&self) -> PCollection<Row> {
+        PCollection::new(
+            self.id.clone(),
+            self.coder_id.clone(),
+            self.pipeline.clone(),
+        )
+    }
+}
+
+impl PCollection<Row> {
+    /// The same PCollection, with each element as a [`RowElement`]: the input of a `DoFn` that
+    /// reads the row coder bytes. The coder stays the same.
+    pub fn as_row_elements(&self) -> PCollection<RowElement> {
+        PCollection::new(
+            self.id.clone(),
+            self.coder_id.clone(),
+            self.pipeline.clone(),
+        )
+    }
+
+    /// Replaces the coder with a `beam:coder:row:v1` coder that carries `schema`. Call it
+    /// before a Row PCollection crosses into another SDK, which reads the field layout from
+    /// the coder payload, not from the elements.
+    pub fn with_row_schema(self, schema: &Schema) -> Self {
+        let coder_id = self.pipeline.register_row_coder(schema);
+        self.with_coder_id(coder_id)
     }
 }
 
@@ -227,7 +255,6 @@ impl<T: 'static> POutput for PCollection<T> {
 
 /// [`PCollection`]s of one element type `T`: the input of `Flatten` or the output of
 /// `Partition`.
-///
 pub struct PCollectionList<T> {
     pipeline: Pipeline,
     collections: Vec<PCollection<T>>,

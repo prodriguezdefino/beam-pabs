@@ -23,7 +23,10 @@
 //! [`crate::internals`] exports the runner plumbing.
 
 pub(crate) mod context;
+pub(crate) mod input;
 pub(crate) mod outputs;
+pub(crate) mod pardo;
+pub(crate) mod registered;
 pub(crate) mod side_input;
 pub(crate) mod state;
 pub(crate) mod timer;
@@ -33,7 +36,12 @@ pub use context::{
     BundleWindows, DEFAULT_FINALIZER_EXPIRY, Finalizer, FinishBundleContext, FinishOutput,
     OutputBuilder, ProcessContext,
 };
+pub use input::{DoFnInput, Windowed};
 pub use outputs::{Outputs, WithFinalizer};
+pub use pardo::{DoFn, DoFnHandler, IntoParDoFn, ParDo};
+pub use registered::{
+    FnRegistration, Registered, build_registered, encode_registered, registered_handler,
+};
 pub use state::{
     BagState, MapState, MultimapState, OrderedListState, SetState, StateRowSchemas, ValueState,
 };

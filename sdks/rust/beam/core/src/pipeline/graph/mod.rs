@@ -52,6 +52,9 @@ pub struct NameScope {
     pub spec: Option<proto::FunctionSpec>,
     /// The display data of the node.
     pub display_data: Vec<proto::DisplayData>,
+    /// True when an outer wrapper locked display data so an inner `expand_as` transform does
+    /// not append its own items.
+    pub display_data_locked: bool,
     /// The annotations of the node.
     pub annotations: HashMap<String, Vec<u8>>,
 }

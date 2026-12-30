@@ -108,6 +108,41 @@ pub trait AnyStateSpec: Send + Sync {
     fn register_and_encode(&self, pipeline: &Pipeline) -> proto::StateSpec;
 }
 
+/// Which coder slot of a runner [`proto::StateSpec`] a coder ID belongs to.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StateCoderRole {
+    /// Value or element coder of a bag, value, combining, ordered-list, or map/multimap value.
+    Value,
+    /// Key coder of a map or multimap, or element coder of a set.
+    Key,
+}
+
+/// Visits each coder ID stored in `spec`, passing its [`StateCoderRole`] and mutable ID.
+#[doc(hidden)]
+pub fn visit_state_spec_coders_mut(
+    spec: &mut proto::StateSpec,
+    mut visit: impl FnMut(StateCoderRole, &mut String),
+) {
+    use proto::state_spec::Spec;
+    match spec.spec.as_mut() {
+        Some(Spec::ReadModifyWriteSpec(s)) => visit(StateCoderRole::Value, &mut s.coder_id),
+        Some(Spec::BagSpec(s)) => visit(StateCoderRole::Value, &mut s.element_coder_id),
+        Some(Spec::CombiningSpec(s)) => visit(StateCoderRole::Value, &mut s.accumulator_coder_id),
+        Some(Spec::OrderedListSpec(s)) => visit(StateCoderRole::Value, &mut s.element_coder_id),
+        Some(Spec::SetSpec(s)) => visit(StateCoderRole::Key, &mut s.element_coder_id),
+        Some(Spec::MapSpec(s)) => {
+            visit(StateCoderRole::Key, &mut s.key_coder_id);
+            visit(StateCoderRole::Value, &mut s.value_coder_id);
+        }
+        Some(Spec::MultimapSpec(s)) => {
+            visit(StateCoderRole::Key, &mut s.key_coder_id);
+            visit(StateCoderRole::Value, &mut s.value_coder_id);
+        }
+        None => {}
+    }
+}
+
 #[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
 fn state_spec(spec: proto::state_spec::Spec, protocol_urn: &str) -> proto::StateSpec {
     proto::StateSpec {
