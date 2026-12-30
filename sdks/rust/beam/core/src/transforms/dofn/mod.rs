@@ -22,6 +22,8 @@
 //! This module is crate-private. [`crate::transforms`] exports the user items and
 //! [`crate::internals`] exports the runner plumbing.
 
+mod batch;
+pub(crate) mod closure;
 pub(crate) mod context;
 pub(crate) mod input;
 pub(crate) mod outputs;
@@ -31,6 +33,8 @@ pub(crate) mod side_input;
 pub(crate) mod state;
 pub(crate) mod timer;
 
+pub use batch::{BatchConverter, BatchedDoFn, BatchedDoFnAdapter, VecBatchConverter};
+pub(crate) use closure::ClosureFn;
 pub(crate) use context::HandlerContext;
 pub use context::{
     BundleWindows, DEFAULT_FINALIZER_EXPIRY, Finalizer, FinishBundleContext, FinishOutput,

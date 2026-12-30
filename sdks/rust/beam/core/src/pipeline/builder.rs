@@ -156,6 +156,11 @@ impl Pipeline {
             .unwrap_or_default()
     }
 
+    /// Registers a `beam:coder:kv:v1` coder of `key` and `value`.
+    pub(crate) fn register_kv_coder(&self, key: String, value: String) -> String {
+        self.register_coder(URN_KV, vec![key, value])
+    }
+
     /// Returns the key and value coders of the registered `beam:coder:kv:v1` coder `coder_id`,
     /// peeling any outer length-prefix wrappers.
     pub(crate) fn kv_coder_parts(&self, coder_id: &str) -> Option<(String, String)> {
@@ -331,6 +336,22 @@ impl Pipeline {
                 urn: urn.to_string(),
                 payload,
             });
+        }
+    }
+
+    /// Returns true when the innermost open scope already has display data.
+    pub(crate) fn scope_has_display_data(&self) -> bool {
+        self.lock()
+            .name_scopes
+            .last()
+            .is_some_and(|scope| !scope.display_data.is_empty())
+    }
+
+    /// Locks the innermost open scope's display data so an inner `expand_as` transform does
+    /// not append its own items.
+    pub(crate) fn lock_scope_display_data(&self) {
+        if let Some(scope) = self.lock().current_scope_mut() {
+            scope.display_data_locked = true;
         }
     }
 

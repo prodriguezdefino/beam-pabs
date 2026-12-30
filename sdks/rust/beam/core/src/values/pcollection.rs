@@ -198,6 +198,26 @@ impl<T: 'static> PCollection<T> {
         self.coder_id = coder_id;
         self
     }
+
+    /// The coder of this PCollection, if the graph has it. The output of a cross-language
+    /// transform has no coder until the expansion service replies.
+    pub(crate) fn registered_coder_id(&self) -> Option<String> {
+        self.pipeline
+            .lock()
+            .components
+            .coders
+            .contains_key(&self.coder_id)
+            .then(|| self.coder_id.clone())
+    }
+
+    /// Gives this PCollection the coder of `source`, which has the same element type. A
+    /// transform that passes its elements through keeps their coder, so a row keeps its schema.
+    pub(crate) fn with_coder_of(self, source: &PCollection<T>) -> Self {
+        match source.registered_coder_id() {
+            Some(coder_id) => self.with_coder_id(coder_id),
+            None => self,
+        }
+    }
 }
 
 impl PCollection<RowElement> {
@@ -253,8 +273,11 @@ impl<T: 'static> POutput for PCollection<T> {
     }
 }
 
-/// [`PCollection`]s of one element type `T`: the input of `Flatten` or the output of
-/// `Partition`.
+/// [`PCollection`]s of one element type `T`: the input of [`Flatten`] or the output of
+/// [`Partition`].
+///
+/// [`Flatten`]: crate::transforms::Flatten
+/// [`Partition`]: crate::transforms::Partition
 pub struct PCollectionList<T> {
     pipeline: Pipeline,
     collections: Vec<PCollection<T>>,

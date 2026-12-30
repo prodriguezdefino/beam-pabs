@@ -170,9 +170,9 @@ pub(crate) struct RawParDoFn<In, Out> {
     _marker: PhantomData<fn(In) -> Out>,
 }
 
-#[expect(dead_code, reason = "used by basic transforms and combine PRs")]
 enum RawExec {
     Spec(proto::FunctionSpec),
+    #[expect(dead_code, reason = "used by combine transforms")]
     Handler(TransformFn),
 }
 
@@ -278,7 +278,6 @@ impl<M, F: IntoParDoFn<M>> ParDo<F, M> {
 
     /// Sets the number of outputs of a function that emits
     /// [`Indexed`](super::outputs::Indexed) values.
-    #[expect(dead_code, reason = "used by Partition in the basic transforms PR")]
     pub(crate) fn with_output_count(mut self, count: usize) -> Self {
         self.output_count = count;
         self
@@ -301,7 +300,6 @@ impl<M, F: IntoParDoFn<M>> ParDo<F, M> {
     }
 }
 
-#[expect(dead_code, reason = "used by basic transforms and combine PRs")]
 impl<In: 'static, Out: 'static> ParDo<RawParDoFn<In, Out>, RawStep> {
     /// Creates a `ParDo` whose wire `do_fn` is `spec` and output coder is `coder_id`.
     pub(crate) fn from_spec(spec: proto::FunctionSpec, coder_id: String) -> Self {
@@ -309,11 +307,13 @@ impl<In: 'static, Out: 'static> ParDo<RawParDoFn<In, Out>, RawStep> {
     }
 
     /// Creates a `ParDo` backed by a raw byte-level `handler` and output coder `coder_id`.
+    #[expect(dead_code, reason = "used by combine transforms")]
     pub(crate) fn from_handler(handler: TransformFn, coder_id: String) -> Self {
         Self::raw(RawExec::Handler(handler), coder_id)
     }
 
     /// Sets the output PCollection's windowing strategy ID instead of inheriting the input's.
+    #[expect(dead_code, reason = "used by combine transforms")]
     pub(crate) fn with_windowing_strategy_id(mut self, windowing_strategy_id: String) -> Self {
         self.func.windowing_strategy_id = Some(windowing_strategy_id);
         self
