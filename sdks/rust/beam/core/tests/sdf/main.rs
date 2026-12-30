@@ -17,5 +17,6 @@
  * under the License.
  */
 
+mod generate_sequence_test;
 mod restriction_tracker_test;
 mod sdf_test;

@@ -27,8 +27,9 @@
 //! Pipeline, options, PValues, the `PTransform` trait, state and timer specs, common windows
 //! and triggers, user metrics and rows.
 //!
-//! Specialised items stay in their modules: [`crate::pipeline`] (resource hints),
-//! [`crate::metrics`] (query API), [`crate::coders`] and [`crate::internals`].
+//! Specialised items stay in their modules: [`crate::transforms::sdf`], [`crate::windowing`]
+//! (watermark estimators), [`crate::pipeline`] (resource hints), [`crate::metrics`] (query API),
+//! [`crate::coders`] and [`crate::internals`].
 
 pub use crate::coders::BeamIterable;
 pub use crate::error::{Error, Result};
@@ -43,9 +44,10 @@ pub use crate::time::Instant;
 #[cfg(feature = "derive")]
 pub use crate::transforms::Register;
 pub use crate::transforms::{
-    BagState, Create, DoFn, Failure, Filter, FinishBundleContext, FlatMap, Flatten, GroupByKey,
-    Inspect, Map, MapState, MultimapState, OrderedListState, Outputs, PTransform, ParDo, Partition,
-    ProcessContext, SetState, TryMap, ValueState, Windowed, WithFailures,
+    BagState, Create, DoFn, Failure, Filter, FinishBundleContext, FlatMap, Flatten,
+    GenerateSequence, GroupByKey, Inspect, Map, MapState, MultimapState, OrderedListState, Outputs,
+    PTransform, ParDo, Partition, PeriodicImpulse, ProcessContext, SetState, TryMap, ValueState,
+    Windowed, WithFailures,
 };
 pub use crate::values::{
     AnySideInput, IntoSideInputs, IsBounded, IterView, MultimapView, PBegin, PCollection,
