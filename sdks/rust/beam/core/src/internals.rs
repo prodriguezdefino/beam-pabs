@@ -44,8 +44,7 @@ pub use crate::transforms::dofn::side_input::{
     extract_side_input_tags, extract_side_inputs,
 };
 pub use crate::transforms::dofn::state::{
-    AnyStateSpec, StateBag, StateBagBytesIter, StateBagIter, StateBytesIter, UserStateBackend,
-    UserStateError,
+    AnyStateSpec, StateBag, StateBagBytesIter, StateBytesIter, UserStateBackend, UserStateError,
 };
 #[doc(hidden)]
 pub use crate::transforms::dofn::state::{StateCoderRole, visit_state_spec_coders_mut};
@@ -53,8 +52,8 @@ pub use crate::transforms::dofn::timer::{
     TimeDomain, TimerChange, TimerCollector, TimerFamilySpec,
 };
 pub use crate::transforms::dofn::{
-    DoFnHandler, FnRegistration, Registered, build_registered, encode_registered,
-    registered_handler,
+    DoFnHandler, FnRegistration, Registered, StateBinding, StateCell, StateCells, TimerFamilies,
+    build_registered, encode_registered, registered_handler,
 };
 #[doc(hidden)]
 pub use crate::transforms::handler::EncodedElementWriter;

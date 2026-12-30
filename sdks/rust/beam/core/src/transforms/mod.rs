@@ -36,12 +36,12 @@ pub(crate) mod handler;
 mod impulse;
 
 #[cfg(feature = "derive")]
-pub use beam_derive::{Outputs, Register};
+pub use beam_derive::{Outputs, Register, State, Timers};
 pub use dofn::{
     BagState, BundleWindows, DEFAULT_FINALIZER_EXPIRY, DoFn, DoFnInput, Finalizer,
-    FinishBundleContext, FinishOutput, IntoParDoFn, MapState, MultimapState, OrderedListState,
-    OutputBuilder, Outputs, ParDo, ProcessContext, SetState, StateRowSchemas, ValueState, Windowed,
-    WithFinalizer,
+    FinishBundleContext, FinishOutput, IntoParDoFn, MapState, MultimapState, NoTimers,
+    OrderedListState, OutputBuilder, Outputs, ParDo, ProcessContext, SetState, StateIter,
+    StateRowSchemas, StatefulContext, StatefulDoFn, Timer, ValueState, Windowed, WithFinalizer,
 };
 pub use failure::{Failure, FailureCoder, WithFailures};
 pub(crate) use handler::{BundleHandler, ElementSink, HandlerInstance, TransformFn, TypedElement};
