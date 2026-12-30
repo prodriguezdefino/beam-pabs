@@ -18,3 +18,4 @@
  */
 
 mod restriction_tracker_test;
+mod sdf_test;

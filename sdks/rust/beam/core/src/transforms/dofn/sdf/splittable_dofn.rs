@@ -154,8 +154,26 @@ pub trait SplittableDoFn: Clone + Send + Sync + 'static {
     }
 
     /// The views read with [`ProcessContext::side_input`].
-    /// `SplittableParDo` wires them into the graph.
+    /// [`SplittableParDo`](super::SplittableParDo) wires them into the graph.
     fn side_inputs(&self) -> Vec<&dyn AnySideInput> {
         Vec::new()
     }
+}
+
+/// The element type of the input `PCollection` of `S`.
+pub(super) type Element<S> = <<S as SplittableDoFn>::In as DoFnInput>::Value;
+
+/// A restriction with the encoded state of the watermark estimator that processed it, as
+/// [`RestrictionTracker::watermark_state`] gives it. Empty for a restriction that no estimator
+/// processed yet.
+pub(super) type WithWatermarkState<S> = (<S as SplittableDoFn>::Restriction, Vec<u8>);
+
+/// Whether `S` reads the window, so every stage runs once per window.
+pub(super) fn observes_window<S: SplittableDoFn>() -> bool {
+    <S::In as DoFnInput>::OBSERVES_WINDOW
+}
+
+/// Whether `process_element` runs once per window: when it reads the window or side inputs.
+pub(super) fn explodes_windows<S: SplittableDoFn>(func: &S) -> bool {
+    observes_window::<S>() || !func.side_inputs().is_empty()
 }
