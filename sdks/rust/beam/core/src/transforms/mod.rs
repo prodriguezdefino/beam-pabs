@@ -37,6 +37,7 @@ mod impulse;
 
 #[cfg(feature = "derive")]
 pub use beam_derive::{Outputs, Register};
+pub use dofn::sdf;
 pub use dofn::{
     BagState, BundleWindows, DEFAULT_FINALIZER_EXPIRY, DoFn, DoFnInput, Finalizer,
     FinishBundleContext, FinishOutput, IntoParDoFn, MapState, MultimapState, OrderedListState,
