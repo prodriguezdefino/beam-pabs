@@ -22,14 +22,14 @@
 use std::sync::Arc;
 
 use super::RowCoder;
-use super::plan::{ResolvedType, resolve_type, unsupported_nullable_logical};
+use super::plan::{ResolvedType, resolve_logical_type, unsupported_nullable_logical};
 use crate::coders::standard::{
     VarIntCoder, encode_timestamp, write_bool, write_bytes, write_count, write_f32, write_f64,
     write_i8, write_i16, write_i32_varint,
 };
 use crate::coders::traits::{CoderError, Context};
 use crate::schema::logical::read_decimal_parts;
-use crate::schema::{AtomicType, FieldType, FieldValue};
+use crate::schema::{AtomicType, FieldType, FieldValue, Row, Schema, TypeInfo};
 
 /// Encodes one field value. Logical types usually encode as their representation type; two
 /// portable logical types override that rule:
@@ -42,8 +42,57 @@ pub(crate) fn encode_field_value(
     field_type: &FieldType,
     output: &mut Vec<u8>,
 ) -> Result<(), CoderError> {
+    match (&field_type.type_info, val) {
+        (TypeInfo::Atomic(atomic), _) => encode_atomic_value(val, *atomic, output),
+        (
+            TypeInfo::Array(elem_type) | TypeInfo::Iterable(elem_type),
+            FieldValue::Array(elements),
+        ) => encode_array_elements(elements, elem_type.nullable, output, |v, out| {
+            encode_field_value(v, elem_type, out)
+        }),
+        (TypeInfo::Map(k_type, v_type), FieldValue::Map(entries)) => encode_map_entries(
+            entries,
+            k_type.nullable,
+            v_type.nullable,
+            output,
+            |k, out| encode_field_value(k, k_type, out),
+            |v, out| encode_field_value(v, v_type, out),
+        ),
+        (TypeInfo::Row(expected), FieldValue::Row(inner_row)) => {
+            encode_nested_row(expected, inner_row, output)
+        }
+        (
+            TypeInfo::Logical {
+                urn,
+                representation,
+                ..
+            },
+            _,
+        ) => encode_logical_field_value(urn, representation, val, field_type, output),
+        (_, actual) => Err(mismatched_field_value(field_type, actual)),
+    }
+}
+
+fn encode_nested_row(
+    expected: &Arc<Schema>,
+    inner_row: &Row,
+    output: &mut Vec<u8>,
+) -> Result<(), CoderError> {
+    if !Arc::ptr_eq(inner_row.schema(), expected) && inner_row.schema() != expected {
+        return Err(nested_row_schema_mismatch());
+    }
+    RowCoder::encode_row(inner_row, output)
+}
+
+fn encode_logical_field_value(
+    urn: &str,
+    representation: &FieldType,
+    val: &FieldValue,
+    field_type: &FieldType,
+    output: &mut Vec<u8>,
+) -> Result<(), CoderError> {
     match (
-        resolve_type(field_type).map_err(unsupported_nullable_logical)?,
+        resolve_logical_type(urn, representation).map_err(unsupported_nullable_logical)?,
         val,
     ) {
         (ResolvedType::Atomic(atomic), _) => encode_atomic_value(val, atomic, output),
@@ -63,10 +112,7 @@ pub(crate) fn encode_field_value(
             |v, out| encode_field_value(v, v_type, out),
         ),
         (ResolvedType::Row(expected), FieldValue::Row(inner_row)) => {
-            if !Arc::ptr_eq(inner_row.schema(), expected) && inner_row.schema() != expected {
-                return Err(nested_row_schema_mismatch());
-            }
-            RowCoder::encode_row(inner_row, output)
+            encode_nested_row(expected, inner_row, output)
         }
         (_, actual) => Err(mismatched_field_value(field_type, actual)),
     }

@@ -22,18 +22,21 @@
 //! Each skip operation must place the cursor on the exact next byte, so tests check the final
 //! cursor position against a trailing sentinel byte rather than only checking `Ok`.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
+use std::sync::Arc;
 
 use beam_core::coders::{
-    Coder, CoderError, Context, ElementMetadata, GlobalWindow, GlobalWindowCoder,
-    ParamWindowedValueCoder, SUPPORTED_CODER_URNS, StringUtf8Coder, URN_BOOL, URN_BYTES,
-    URN_DOUBLE, URN_GLOBAL_WINDOW, URN_INTERVAL_WINDOW, URN_ITERABLE, URN_KV, URN_LENGTH_PREFIX,
-    URN_NULLABLE, URN_PARAM_WINDOWED_VALUE, URN_ROW, URN_STATE_BACKED_ITERABLE, URN_STRING_UTF8,
-    URN_TIMER, URN_VARINT, URN_WINDOWED_VALUE, ValueKind, VarIntCoder, WindowedValue,
-    WindowedValueCoder, extract_row_schema, kv_key_coder_id, skip_coder_value, skip_pane_info,
+    Coder, CoderError, CoderRegistry, Context, DefaultCoder, ElementMetadata, GlobalWindow,
+    GlobalWindowCoder, ParamWindowedValueCoder, RowCoder, SUPPORTED_CODER_URNS, StringUtf8Coder,
+    URN_BOOL, URN_BYTES, URN_DOUBLE, URN_GLOBAL_WINDOW, URN_INTERVAL_WINDOW, URN_ITERABLE, URN_KV,
+    URN_LENGTH_PREFIX, URN_NULLABLE, URN_PARAM_WINDOWED_VALUE, URN_ROW, URN_STATE_BACKED_ITERABLE,
+    URN_STRING_UTF8, URN_TIMER, URN_VARINT, URN_WINDOWED_VALUE, ValueKind, VarIntCoder,
+    WindowedValue, WindowedValueCoder, extract_row_schema, kv_key_coder_id, skip_coder_value,
+    skip_pane_info,
 };
-use beam_core::schema::{Field, FieldType, Schema};
+use beam_core::schema::{Field, FieldType, FieldValue, Row, Schema};
 use beam_model::pipeline::Coder as ProtoCoder;
 
 use super::common::{SENTINEL, base_proto_coders, length_prefixed, proto_coder, varints};
@@ -450,7 +453,8 @@ fn supported_coder_urns_are_unique_and_handled_in_nested_skip() {
     let unique: HashSet<&str> = SUPPORTED_CODER_URNS.iter().copied().collect();
     assert_eq!(unique.len(), SUPPORTED_CODER_URNS.len(), "duplicate URNs");
 
-    let coders = coders_with(&[
+    let schema = row_schema();
+    let mut coders = coders_with(&[
         ("lp", URN_LENGTH_PREFIX, &["varint"]),
         ("kv", URN_KV, &["varint", "varint"]),
         ("iter", URN_ITERABLE, &["varint"]),
@@ -460,6 +464,10 @@ fn supported_coder_urns_are_unique_and_handled_in_nested_skip() {
         ("pwv", URN_PARAM_WINDOWED_VALUE, &["varint", "gwindow"]),
         ("timer", URN_TIMER, &["varint", "gwindow"]),
     ]);
+    coders.insert(
+        "row".to_string(),
+        proto_coder(URN_ROW, &[], schema.to_proto_bytes()),
+    );
 
     let samples: HashMap<&str, (&str, Vec<u8>)> = HashMap::from([
         (URN_BYTES, ("bytes", length_prefixed(b"a"))),
@@ -486,6 +494,7 @@ fn supported_coder_urns_are_unique_and_handled_in_nested_skip() {
         ),
         (URN_PARAM_WINDOWED_VALUE, ("pwv", vec![1])),
         (URN_TIMER, ("timer", vec![1, 0, 0, 0, 0, 0, 1])),
+        (URN_ROW, ("row", encoded_row(&schema))),
     ]);
 
     for urn in SUPPORTED_CODER_URNS {
@@ -502,7 +511,7 @@ fn kv_key_coder_id_and_extract_row_schema_unwrap_and_reject_invalid_graphs() {
         Field::new("id", FieldType::int64()),
         Field::new("name", FieldType::string()),
     ])
-    .unwrap();
+    .expect("test schema");
     let mut coders = coders_with(&[
         ("kv", URN_KV, &["string", "varint"]),
         ("kv_one", URN_KV, &["string"]),
@@ -518,6 +527,8 @@ fn kv_key_coder_id_and_extract_row_schema_unwrap_and_reject_invalid_graphs() {
         ("wv_row", URN_WINDOWED_VALUE, &["lp_row", "gwindow"]),
         ("lp_row", URN_LENGTH_PREFIX, &["null_row"]),
         ("null_row", URN_NULLABLE, &["row"]),
+        ("iter_row", URN_ITERABLE, &["row"]),
+        ("sb_iter_row", URN_STATE_BACKED_ITERABLE, &["lp_row"]),
         ("row_empty", URN_ROW, &[]),
         ("lp_empty", URN_LENGTH_PREFIX, &[]),
         ("cyc_a", URN_LENGTH_PREFIX, &["cyc_b"]),
@@ -548,10 +559,13 @@ fn kv_key_coder_id_and_extract_row_schema_unwrap_and_reject_invalid_graphs() {
         assert_eq!(kv_key_coder_id(id, &coders), None, "{id}");
     }
 
-    assert_eq!(
-        extract_row_schema("wv_row", &coders).as_deref(),
-        Some(&schema)
-    );
+    for id in ["wv_row", "iter_row", "sb_iter_row"] {
+        assert_eq!(
+            extract_row_schema(id, &coders).as_deref(),
+            Some(&schema),
+            "{id}"
+        );
+    }
     for id in [
         "missing",
         "varint",
@@ -562,6 +576,65 @@ fn kv_key_coder_id_and_extract_row_schema_unwrap_and_reject_invalid_graphs() {
     ] {
         assert!(extract_row_schema(id, &coders).is_none(), "{id}");
     }
+
+    // Skipping a truncated Row preserves UnexpectedEof; corrupt schema proto is InvalidData.
+    let row_bytes = encoded_row(&Arc::new(schema));
+    let eof = skip_coder_value(&mut &row_bytes[..row_bytes.len() - 1], "row", &coders, true)
+        .expect_err("truncated row must report EOF");
+    assert_eq!(eof.kind(), ErrorKind::UnexpectedEof);
+    let corrupt = skip_coder_value(&mut row_bytes.as_slice(), "row_corrupt", &coders, true)
+        .expect_err("corrupt row schema must fail");
+    assert_eq!(corrupt.kind(), ErrorKind::InvalidData);
+}
+
+#[derive(Default)]
+struct MapRegistry(RefCell<HashMap<String, ProtoCoder>>);
+
+impl CoderRegistry for MapRegistry {
+    fn register_coder_with_payload(
+        &self,
+        urn: &str,
+        component_coder_ids: Vec<String>,
+        payload: Vec<u8>,
+    ) -> String {
+        let mut map = self.0.borrow_mut();
+        let id = format!("c{}", map.len());
+        let components: Vec<&str> = component_coder_ids.iter().map(String::as_str).collect();
+        map.insert(id.clone(), proto_coder(urn, &components, payload));
+        id
+    }
+}
+
+#[test]
+fn row_register_value_coder_roundtrips_non_empty_and_empty_schemas() {
+    let registry = MapRegistry::default();
+    let bare_id = Row::register_coder(&registry);
+    let schema = row_schema();
+    let row = Row::new(
+        Arc::clone(&schema),
+        vec![
+            Some(FieldValue::Int64(7)),
+            Some(FieldValue::String("ok".into())),
+        ],
+    )
+    .unwrap();
+    let populated_id = row.register_value_coder(&registry);
+
+    let empty_schema = Arc::new(Schema::default());
+    let empty_row = Row::new(Arc::clone(&empty_schema), Vec::new()).unwrap();
+    let empty_id = empty_row.register_value_coder(&registry);
+
+    let coders = registry.0.borrow();
+    assert!(extract_row_schema(&bare_id, &coders).is_none());
+    assert_eq!(
+        extract_row_schema(&populated_id, &coders).as_deref(),
+        Some(schema.as_ref())
+    );
+    let extracted_empty = extract_row_schema(&empty_id, &coders).expect("empty row schema");
+    assert_eq!(extracted_empty.num_fields(), 0);
+
+    assert_skips_exactly(&row.to_row_bytes().unwrap(), &populated_id, &coders, true);
+    assert_skips_exactly(&empty_row.to_row_bytes().unwrap(), &empty_id, &coders, true);
 }
 
 fn nested_chain(
@@ -737,4 +810,31 @@ fn every_recursive_path_is_bounded_by_the_depth_guard() {
             "{label}: {err}"
         );
     }
+}
+
+/// Returns a two-field schema for Row tests.
+fn row_schema() -> Arc<Schema> {
+    Arc::new(
+        Schema::new(vec![
+            Field::new("id", FieldType::int64()),
+            Field::new("name", FieldType::string()),
+        ])
+        .expect("row schema"),
+    )
+}
+
+/// Encodes a sample row with a schema from [`row_schema`].
+fn encoded_row(schema: &Arc<Schema>) -> Vec<u8> {
+    let row = Row::new(
+        Arc::clone(schema),
+        vec![
+            Some(FieldValue::Int64(42)),
+            Some(FieldValue::String("beam".to_string())),
+        ],
+    )
+    .expect("row must match its schema");
+
+    let mut buf = Vec::new();
+    RowCoder::encode_row(&row, &mut buf).expect("row must encode");
+    buf
 }

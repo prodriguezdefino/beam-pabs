@@ -20,23 +20,51 @@
 //! Decodes row field values with the field types of the schema.
 
 use super::RowCoder;
-use super::plan::{ResolvedType, resolve_type, unsupported_nullable_logical};
+use super::plan::{ResolvedType, resolve_logical_type, unsupported_nullable_logical};
 use crate::coders::iterable::decode_strict_inline_iterable;
 use crate::coders::standard::{
-    VarIntCoder, consumed, read_bool, read_count, read_f32, read_f64, read_i8, read_i16,
-    read_i32_varint, read_nested_bytes, read_presence, read_timestamp,
+    VarIntCoder, cautious_reserve_count, consumed, read_bool, read_count, read_f32, read_f64,
+    read_i8, read_i16, read_i32_varint, read_nested_bytes, read_presence, read_timestamp,
 };
 use crate::coders::traits::CoderError;
 use crate::schema::logical::read_decimal_parts;
-use crate::schema::{AtomicType, FieldType, FieldValue};
-
-const MAX_PREALLOC_MAP_ENTRIES: usize = 1024;
+use crate::schema::{AtomicType, FieldType, FieldValue, MapEntry, TypeInfo};
 
 pub(crate) fn decode_field_value(
     field_type: &FieldType,
     input: &mut &[u8],
 ) -> Result<FieldValue, CoderError> {
-    match resolve_type(field_type).map_err(unsupported_nullable_logical)? {
+    match &field_type.type_info {
+        TypeInfo::Atomic(atomic) => decode_atomic_value(*atomic, input),
+        TypeInfo::Array(elem_type) | TypeInfo::Iterable(elem_type) => {
+            decode_array_elements(elem_type.nullable, input, |i| {
+                decode_field_value(elem_type, i)
+            })
+        }
+        TypeInfo::Map(k_type, v_type) => decode_map_entries(
+            k_type.nullable,
+            v_type.nullable,
+            input,
+            |i| decode_field_value(k_type, i),
+            |i| decode_field_value(v_type, i),
+        ),
+        TypeInfo::Row(inner_schema) => {
+            RowCoder::decode_row(inner_schema, input).map(FieldValue::Row)
+        }
+        TypeInfo::Logical {
+            urn,
+            representation,
+            ..
+        } => decode_logical_field_value(urn, representation, input),
+    }
+}
+
+fn decode_logical_field_value(
+    urn: &str,
+    representation: &FieldType,
+    input: &mut &[u8],
+) -> Result<FieldValue, CoderError> {
+    match resolve_logical_type(urn, representation).map_err(unsupported_nullable_logical)? {
         ResolvedType::Atomic(atomic) => decode_atomic_value(atomic, input),
         ResolvedType::Decimal => decode_decimal(input),
         ResolvedType::MillisInstant => Ok(FieldValue::Int64(read_timestamp(input)?)),
@@ -53,8 +81,7 @@ pub(crate) fn decode_field_value(
             |i| decode_field_value(v_type, i),
         ),
         ResolvedType::Row(inner_schema) => {
-            let row = RowCoder::decode_row(inner_schema, input)?;
-            Ok(FieldValue::Row(row))
+            RowCoder::decode_row(inner_schema, input).map(FieldValue::Row)
         }
     }
 }
@@ -98,7 +125,7 @@ pub(super) fn decode_map_entries(
 ) -> Result<FieldValue, CoderError> {
     let count = read_count(input)?;
     // Each entry needs at least two bytes (key + value); cap initial reservation against hostile counts.
-    let initial_cap = count.min(input.len() / 2).min(MAX_PREALLOC_MAP_ENTRIES);
+    let initial_cap = cautious_reserve_count::<MapEntry>(count, input.len() / 2);
     let mut entries = Vec::with_capacity(initial_cap);
     for _ in 0..count {
         if key_nullable && !read_presence(input)? {

@@ -262,6 +262,7 @@ impl<T: DefaultCoder> DefaultCoder for BeamIterable<T> {
         // `Arc` clone and runs only when a continuation token arrives.
         let schema = decode_cx.schema.cloned();
         let field_map = decode_cx.field_map.cloned();
+        let row_plan = decode_cx.row_plan.cloned();
         let suffix_state_reader = decode_cx.state_reader.cloned();
         open_beam_iterable_suffix(
             prefix,
@@ -270,6 +271,7 @@ impl<T: DefaultCoder> DefaultCoder for BeamIterable<T> {
                 let cx = DecodeContext {
                     schema: schema.as_ref(),
                     field_map: field_map.as_ref(),
+                    row_plan: row_plan.as_ref(),
                     state_reader: suffix_state_reader.as_ref(),
                 };
                 T::decode_in_context(i, Context::Nested, &cx)

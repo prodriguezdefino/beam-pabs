@@ -33,10 +33,14 @@ mod decode;
 mod encode;
 pub(crate) mod header;
 mod plan;
+mod skip;
 
 pub(crate) use decode::decode_field_value;
 pub(crate) use encode::encode_field_value;
+pub(crate) use plan::RowPlan;
+pub use skip::skip_field_value;
 
+use std::io::{self, Error as IoError, ErrorKind};
 use std::sync::Arc;
 
 use crate::coders::URN_ROW;
@@ -44,7 +48,7 @@ use crate::coders::traits::{
     Coder, CoderError, CoderRegistry, Context, DecodeContext, DefaultCoder,
 };
 use crate::schema::{Field, FieldValue, Row, Schema, SchemaError};
-use header::{bit_is_null, read_row_header, write_row_header};
+use header::{bit_is_null, read_row_header, read_row_header_io, write_row_header};
 
 const OPTION_STATIC_ENCODING: &str = "beam:option:row:static_encoding";
 const EMPTY_SCHEMA_WIRE_ID: &str = "00000000-0000-0000-0000-000000000000";
@@ -53,6 +57,7 @@ const EMPTY_SCHEMA_WIRE_ID: &str = "00000000-0000-0000-0000-000000000000";
 #[derive(Clone, Debug, Default)]
 pub struct RowCoder {
     schema: Option<Arc<Schema>>,
+    plan: Option<Arc<RowPlan>>,
 }
 
 impl PartialEq for RowCoder {
@@ -66,11 +71,13 @@ impl PartialEq for RowCoder {
 }
 
 impl RowCoder {
-    /// Creates a row coder bound to `schema`.
+    /// Creates a row coder that compiles and caches the wire plan for `schema`.
     #[must_use]
     pub fn new(schema: Arc<Schema>) -> Self {
+        let plan = RowPlan::compile(Arc::clone(&schema)).ok().map(Arc::new);
         Self {
             schema: Some(schema),
+            plan,
         }
     }
 
@@ -84,53 +91,168 @@ impl RowCoder {
     pub fn encode_row(row: &Row, output: &mut Vec<u8>) -> Result<(), CoderError> {
         let schema = row.schema();
         check_supported_schema(schema)?;
-        let num_fields = schema.num_fields();
-        let order = encoding_order(schema)?;
-        let field_at = |position: usize| order.as_ref().map_or(position, |o| o[position]);
-        let values = row.values();
-
-        write_row_header(
-            num_fields,
-            |position| values[field_at(position)].is_none(),
-            output,
-        );
-        (0..num_fields)
-            .map(field_at)
-            .try_for_each(|index| match values[index].as_ref() {
-                Some(field_val) => {
-                    encode_field_value(field_val, &schema.fields()[index].field_type, output)
-                }
-                None if schema.fields()[index].field_type.nullable => Ok(()),
-                None => Err(unexpected_null_field(&schema.fields()[index])),
-            })
+        if !schema.encoding_positions_set {
+            return encode_row_in_schema_order(schema.fields(), row.values(), output);
+        }
+        encode_row_reordered(schema, row.values(), output)
     }
 
     /// Decodes a row with `schema`. Returns an error if the field count does not match.
     pub fn decode_row(schema: &Arc<Schema>, input: &mut &[u8]) -> Result<Row, CoderError> {
         check_supported_schema(schema)?;
-        let num_fields = schema.num_fields();
-        let order = encoding_order(schema)?;
-        let null_bits = read_row_header(num_fields, input)?;
-        let field_at = |position: usize| order.as_ref().map_or(position, |o| o[position]);
+        if !schema.encoding_positions_set {
+            return decode_row_in_schema_order(schema, input);
+        }
+        decode_row_reordered(schema, input)
+    }
 
-        let mut values = vec![None; num_fields];
-        (0..num_fields).try_for_each(|position| -> Result<(), CoderError> {
-            let index = field_at(position);
-            if !null_bits.is_empty() && bit_is_null(null_bits, position) {
-                if !schema.fields()[index].field_type.nullable {
-                    return Err(unexpected_null_field(&schema.fields()[index]));
+    /// Moves `input` past one row encoded with `schema`, with no [`Row`] and no copy of the
+    /// field values. It allocates only for a schema with non-identity encoding positions.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::UnexpectedEof`] if the bytes stop before the end of the row, so a caller
+    /// can wait for the next chunk. [`ErrorKind::InvalidData`] if the schema is unsupported, the
+    /// field count or null bitmask is invalid, a non-nullable field is null, or a value is
+    /// malformed.
+    pub fn skip_row(schema: &Schema, input: &mut &[u8]) -> io::Result<()> {
+        check_supported_schema_io(schema)?;
+        if !schema.encoding_positions_set {
+            return skip_row_in_schema_order(schema.fields(), input);
+        }
+        skip_row_reordered(schema, input)
+    }
+}
+
+fn encode_row_in_schema_order(
+    fields: &[Field],
+    values: &[Option<FieldValue>],
+    output: &mut Vec<u8>,
+) -> Result<(), CoderError> {
+    write_row_header(
+        fields.len(),
+        |position| values.get(position).is_some_and(Option::is_none),
+        output,
+    );
+    fields
+        .iter()
+        .zip(values)
+        .try_for_each(|(field, value)| match value {
+            Some(field_val) => encode_field_value(field_val, &field.field_type, output),
+            None if field.field_type.nullable => Ok(()),
+            None => Err(unexpected_null_field(field)),
+        })
+}
+
+fn encode_row_reordered(
+    schema: &Schema,
+    values: &[Option<FieldValue>],
+    output: &mut Vec<u8>,
+) -> Result<(), CoderError> {
+    let Some(order) = encoding_order(schema)? else {
+        return encode_row_in_schema_order(schema.fields(), values, output);
+    };
+    let fields = schema.fields();
+    write_row_header(
+        order.len(),
+        |position| values.get(order[position]).is_some_and(Option::is_none),
+        output,
+    );
+    order.iter().try_for_each(|&index| {
+        let field = &fields[index];
+        match values[index].as_ref() {
+            Some(field_val) => encode_field_value(field_val, &field.field_type, output),
+            None if field.field_type.nullable => Ok(()),
+            None => Err(unexpected_null_field(field)),
+        }
+    })
+}
+
+fn decode_row_in_schema_order(schema: &Arc<Schema>, input: &mut &[u8]) -> Result<Row, CoderError> {
+    let fields = schema.fields();
+    let null_bits = read_row_header(fields.len(), input)?;
+    let mut values = Vec::with_capacity(fields.len());
+    if null_bits.is_empty() {
+        for field in fields {
+            values.push(Some(decode_field_value(&field.field_type, input)?));
+        }
+    } else {
+        for (position, field) in fields.iter().enumerate() {
+            if bit_is_null(null_bits, position) {
+                if field.field_type.nullable {
+                    values.push(None);
+                } else {
+                    return Err(unexpected_null_field(field));
                 }
             } else {
-                values[index] = Some(decode_field_value(
-                    &schema.fields()[index].field_type,
-                    input,
-                )?);
+                values.push(Some(decode_field_value(&field.field_type, input)?));
+            }
+        }
+    }
+    Row::from_checked_values(Arc::clone(schema), values).map_err(CoderError::Schema)
+}
+
+fn decode_row_reordered(schema: &Arc<Schema>, input: &mut &[u8]) -> Result<Row, CoderError> {
+    let Some(order) = encoding_order(schema)? else {
+        return decode_row_in_schema_order(schema, input);
+    };
+    let fields = schema.fields();
+    let null_bits = read_row_header(fields.len(), input)?;
+    let mut values = vec![None; fields.len()];
+    order
+        .iter()
+        .enumerate()
+        .try_for_each(|(position, &index)| -> Result<(), CoderError> {
+            let field = &fields[index];
+            if !null_bits.is_empty() && bit_is_null(null_bits, position) {
+                if !field.field_type.nullable {
+                    return Err(unexpected_null_field(field));
+                }
+            } else {
+                values[index] = Some(decode_field_value(&field.field_type, input)?);
             }
             Ok(())
         })?;
+    Row::from_checked_values(Arc::clone(schema), values).map_err(CoderError::Schema)
+}
 
-        Row::from_checked_values(Arc::clone(schema), values).map_err(CoderError::Schema)
+fn skip_row_in_schema_order(fields: &[Field], input: &mut &[u8]) -> io::Result<()> {
+    let null_bits = read_row_header_io(fields.len(), input)?;
+    if null_bits.is_empty() {
+        fields
+            .iter()
+            .try_for_each(|field| skip_field_value(&field.field_type, input))
+    } else {
+        fields.iter().enumerate().try_for_each(|(position, field)| {
+            if bit_is_null(null_bits, position) {
+                if !field.field_type.nullable {
+                    return Err(unexpected_null_field_io(field));
+                }
+                Ok(())
+            } else {
+                skip_field_value(&field.field_type, input)
+            }
+        })
     }
+}
+
+fn skip_row_reordered(schema: &Schema, input: &mut &[u8]) -> io::Result<()> {
+    let Some(order) = encoding_order(schema).map_err(into_io_error)? else {
+        return skip_row_in_schema_order(schema.fields(), input);
+    };
+    let fields = schema.fields();
+    let null_bits = read_row_header_io(fields.len(), input)?;
+    order.iter().enumerate().try_for_each(|(position, &index)| {
+        let field = &fields[index];
+        if !null_bits.is_empty() && bit_is_null(null_bits, position) {
+            if !field.field_type.nullable {
+                return Err(unexpected_null_field_io(field));
+            }
+            Ok(())
+        } else {
+            skip_field_value(&field.field_type, input)
+        }
+    })
 }
 
 pub(super) fn check_supported_schema(schema: &Schema) -> Result<(), CoderError> {
@@ -138,6 +260,17 @@ pub(super) fn check_supported_schema(schema: &Schema) -> Result<(), CoderError> 
         return Ok(());
     }
     check_supported_schema_options(schema)
+}
+
+fn check_supported_schema_io(schema: &Schema) -> io::Result<()> {
+    if schema.options.is_empty() {
+        return Ok(());
+    }
+    check_supported_schema_options(schema).map_err(into_io_error)
+}
+
+fn unexpected_null_field_io(field: &Field) -> IoError {
+    into_io_error(unexpected_null_field(field))
 }
 
 fn check_supported_schema_options(schema: &Schema) -> Result<(), CoderError> {
@@ -157,6 +290,18 @@ pub(super) fn unexpected_null_field(field: &Field) -> CoderError {
     CoderError::Schema(SchemaError::UnexpectedNull {
         expected: format!("{} (field '{}')", field.field_type, field.name),
     })
+}
+
+/// Keeps the kind of an I/O error, so that a caller sees `UnexpectedEof`. Other errors are
+/// `InvalidData`.
+pub(crate) fn into_io_error(error: CoderError) -> IoError {
+    match error {
+        CoderError::Io(error) => error,
+        error @ (CoderError::Utf8(_)
+        | CoderError::Schema(_)
+        | CoderError::Format(_)
+        | CoderError::StateStream(_)) => IoError::new(ErrorKind::InvalidData, error),
+    }
 }
 
 /// Maps wire position to field index, or returns `Ok(None)` when wire order matches schema order.
@@ -224,10 +369,16 @@ impl Coder<Row> for RowCoder {
         output: &mut Vec<u8>,
         _context: Context,
     ) -> Result<(), CoderError> {
-        Self::encode_row(value, output)
+        match &self.plan {
+            Some(plan) => plan.encode_row(value, output),
+            None => Self::encode_row(value, output),
+        }
     }
 
     fn decode(&self, input: &mut &[u8], _context: Context) -> Result<Row, CoderError> {
+        if let Some(plan) = &self.plan {
+            return plan.decode_row(input);
+        }
         let schema = self.schema.as_ref().ok_or_else(|| {
             CoderError::Format("Cannot decode Row without an associated Schema in RowCoder".into())
         })?;
@@ -262,6 +413,12 @@ impl DefaultCoder for Row {
                     .into(),
             )
         })?;
+        if let Some(plan) = decode_cx
+            .row_plan
+            .filter(|plan| Arc::ptr_eq(plan.schema(), schema))
+        {
+            return plan.decode_row(input);
+        }
         RowCoder::decode_row(schema, input)
     }
 

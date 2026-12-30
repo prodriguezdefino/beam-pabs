@@ -31,5 +31,6 @@ mod length_prefix_helpers_test;
 mod pane_info_test;
 mod param_windowed_value_test;
 mod row_coder_test;
+mod row_plan_test;
 mod timer_coder_test;
 mod windowed_value_test;

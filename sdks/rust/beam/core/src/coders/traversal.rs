@@ -28,7 +28,10 @@ use beam_model::pipeline::Coder as ProtoCoder;
 
 use super::iterable::{MAX_EMPTY_ELEMENTS, skip_iterable_io};
 use super::pane::PaneInfo;
-use super::standard::{VarIntCoder, read_array, read_bool_byte, take_bytes};
+use super::standard::{
+    VarIntCoder, read_array, read_bool_byte, read_length_prefixed_slow, take_bytes,
+    try_read_short_length_prefixed,
+};
 use super::{
     URN_BOOL, URN_BYTES, URN_DOUBLE, URN_GLOBAL_WINDOW, URN_INTERVAL_WINDOW, URN_ITERABLE, URN_KV,
     URN_LENGTH_PREFIX, URN_NULLABLE, URN_PARAM_WINDOWED_VALUE, URN_ROW, URN_STATE_BACKED_ITERABLE,
@@ -89,20 +92,10 @@ pub fn peel_length_prefixes<'a>(
 
 /// Reads a varint length prefix and returns the delimited byte slice from `input`.
 pub fn read_length_prefixed_slice<'a>(input: &mut &'a [u8]) -> Result<&'a [u8], Error> {
-    let raw_len = VarIntCoder::decode_varint(input)?;
-    if raw_len < 0 {
-        return Err(Error::new(
-            ErrorKind::InvalidData,
-            format!("Negative length: {raw_len}"),
-        ));
+    if let Some(bytes) = try_read_short_length_prefixed(input) {
+        return Ok(bytes);
     }
-    let len = usize::try_from(raw_len).map_err(|_| {
-        Error::new(
-            ErrorKind::UnexpectedEof,
-            format!("length {raw_len} exceeds remaining input"),
-        )
-    })?;
-    take_bytes(input, len)
+    read_length_prefixed_slow(input).map_err(Into::into)
 }
 
 /// Moves `input` past a varint length prefix and the bytes it delimits.
@@ -316,6 +309,27 @@ fn skip_value(
             }
             Ok(())
         }
+        URN_ROW => {
+            let schema_bytes = coder
+                .spec
+                .as_ref()
+                .map(|s| s.payload.as_slice())
+                .unwrap_or(&[]);
+            if schema_bytes.is_empty() {
+                if nested {
+                    return Err(Error::new(
+                        ErrorKind::InvalidData,
+                        format!("row coder '{coder_id}' is missing its schema payload"),
+                    ));
+                }
+                skip_to_end(input);
+                Ok(())
+            } else {
+                let schema = Schema::from_proto_bytes(schema_bytes)
+                    .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+                super::RowCoder::skip_row(&schema, input)
+            }
+        }
         _ => {
             if nested {
                 return Err(Error::new(
@@ -371,7 +385,8 @@ pub fn kv_key_coder_id<'c>(
     }
 }
 
-/// Returns the [`Schema`] of a Row coder, unwrapping length-prefix, windowed, and nullable layers.
+/// Returns the [`Schema`] of a Row coder, unwrapping length-prefix, windowed, nullable, and
+/// iterable layers.
 ///
 /// Returns `None` if no valid Row schema is found or the coder graph cycles.
 pub fn extract_row_schema(
@@ -394,7 +409,12 @@ pub fn extract_row_schema(
                 let schema = Schema::from_proto_bytes(&spec.payload).ok()?;
                 return Some(Arc::new(schema));
             }
-            URN_WINDOWED_VALUE | URN_PARAM_WINDOWED_VALUE | URN_LENGTH_PREFIX | URN_NULLABLE => {
+            URN_WINDOWED_VALUE
+            | URN_PARAM_WINDOWED_VALUE
+            | URN_LENGTH_PREFIX
+            | URN_NULLABLE
+            | URN_ITERABLE
+            | URN_STATE_BACKED_ITERABLE => {
                 current_id = coder.component_coder_ids.first()?.as_str();
             }
             _ => return None,

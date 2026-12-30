@@ -139,11 +139,12 @@ impl Row {
         Ok(Self { schema, values })
     }
 
-    /// Creates a row from values already checked against `schema`.
+    /// Builds a row from values already checked against `schema`.
     ///
-    /// Checks only value count so crate-internal decoders and builders do not re-walk checked
-    /// values.
-    pub(crate) fn from_checked_values(
+    /// Checks only value count so internal decoders, derived types, and connectors do not re-walk
+    /// checked values.
+    #[doc(hidden)]
+    pub fn from_checked_values(
         schema: Arc<Schema>,
         values: Vec<Option<FieldValue>>,
     ) -> Result<Self, SchemaError> {

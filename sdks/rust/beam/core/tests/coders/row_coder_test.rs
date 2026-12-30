@@ -81,6 +81,13 @@ fn test_row_coder_all_primitive_types_roundtrip() {
     let decoded = RowCoder::decode_row(&schema, &mut golden.as_slice()).unwrap();
     assert_eq!(row, decoded);
 
+    // Guard all 9 atomic wire widths in skip_row / skip_field_value.
+    let mut with_tail = golden;
+    with_tail.push(0xAA);
+    let mut cursor = with_tail.as_slice();
+    RowCoder::skip_row(&schema, &mut cursor).unwrap();
+    assert_eq!(cursor, &[0xAA]);
+
     let coder = RowCoder::new(schema);
     let mut trait_buf = Vec::new();
     coder
@@ -278,6 +285,9 @@ fn a_truncated_row_is_an_eof_error() {
                 matches!(&plan_err, CoderError::Io(io) if io.kind() == ErrorKind::UnexpectedEof),
                 "cut at {cut}: {plan_err:?}"
             );
+            let skip_err = RowCoder::skip_row(&schema, &mut &full[..cut])
+                .expect_err("a truncated row must not skip");
+            assert_eq!(skip_err.kind(), ErrorKind::UnexpectedEof, "cut at {cut}");
         }
     }
 }
@@ -306,6 +316,11 @@ fn a_bitmask_shorter_than_the_field_count_leaves_the_rest_non_null() {
     expected.extend((1..=8).map(|v| Some(FieldValue::Int32(v))));
     assert_eq!(row.values(), expected.as_slice());
     assert_eq!(plan_row.values(), expected.as_slice());
+
+    wire.push(0xAA);
+    let mut cursor = wire.as_slice();
+    RowCoder::skip_row(&schema, &mut cursor).expect("skip short bitmask");
+    assert_eq!(cursor, &[0xAA]);
 }
 
 #[test]
@@ -487,10 +502,12 @@ fn decode_plan_and_skip_reject_malformed_row_wire_bytes_symmetrically() {
         let plan = coder
             .decode(&mut wire.as_slice(), Context::Nested)
             .expect_err(label);
+        let skip = RowCoder::skip_row(&schema, &mut wire.as_slice()).expect_err(label);
         assert!(
             !matches!(dec, CoderError::Io(_)) && !matches!(plan, CoderError::Io(_)),
             "{label}: dec={dec:?}, plan={plan:?}"
         );
+        assert_eq!(skip.kind(), ErrorKind::InvalidData, "{label}: {skip:?}");
     }
 
     // Hostile map count (i32::MAX) on truncated bytes must fail with EOF, never OOM.
@@ -504,6 +521,12 @@ fn decode_plan_and_skip_reject_malformed_row_wire_bytes_symmetrically() {
         map_coder.decode(&mut huge_map.as_slice(), Context::Nested),
         Err(CoderError::Io(io)) if io.kind() == ErrorKind::UnexpectedEof
     ));
+    assert_eq!(
+        RowCoder::skip_row(&map_schema, &mut huge_map.as_slice())
+            .unwrap_err()
+            .kind(),
+        ErrorKind::UnexpectedEof
+    );
 
     // Chunked inline row array (-1 count, chunk of 1, chunk of 1, 0 terminator) decodes and skips.
     let chunked = [
@@ -518,6 +541,9 @@ fn decode_plan_and_skip_reject_malformed_row_wire_bytes_symmetrically() {
         decoded.get_array("xs").unwrap(),
         Some(&[Some(FieldValue::Int32(7)), Some(FieldValue::Int32(9))][..])
     );
+    let mut cursor = chunked.as_slice();
+    RowCoder::skip_row(&arr_schema, &mut cursor).unwrap();
+    assert!(cursor.is_empty());
 }
 
 #[test]
@@ -559,6 +585,9 @@ fn nullable_map_keys_honor_presence_bytes_and_reject_null_keys_on_decode() {
         coder.decode(&mut null_key_wire.as_slice(), Context::Nested),
         Err(CoderError::Format(_))
     ));
+    let mut cursor = null_key_wire.as_slice();
+    RowCoder::skip_row(&schema, &mut cursor).unwrap();
+    assert!(cursor.is_empty());
 }
 
 #[test]
@@ -705,6 +734,12 @@ fn unsupported_schema_options_and_invalid_encoding_positions_are_rejected() {
             coder.decode(&mut wire.as_slice(), Context::Nested),
             Err(CoderError::Format(_))
         ));
+        assert_eq!(
+            RowCoder::skip_row(&schema, &mut wire.as_slice())
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidData
+        );
     }
 
     // Nullable decimal and millis_instant representations fail with Format; mismatched

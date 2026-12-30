@@ -100,4 +100,5 @@ pub const SUPPORTED_CODER_URNS: &[&str] = &[
     URN_WINDOWED_VALUE,
     URN_PARAM_WINDOWED_VALUE,
     URN_TIMER,
+    URN_ROW,
 ];

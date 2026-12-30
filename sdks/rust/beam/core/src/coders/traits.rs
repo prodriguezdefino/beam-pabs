@@ -20,6 +20,7 @@
 //! Core traits and context definitions for Beam coders.
 
 use std::fmt;
+use std::marker::PhantomData;
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -86,10 +87,12 @@ impl FieldMapState {
 /// Optional schema, field map and state stream reader passed during decoding.
 #[derive(Clone, Copy, Default)]
 pub struct DecodeContext<'a> {
-    /// Writer schema for schema-aware types such as `Row`.
+    /// Writer schema for schema-aware types such as [`Row`](crate::schema::Row).
     pub schema: Option<&'a Arc<crate::schema::Schema>>,
     /// Pre-resolved [`FieldMap`] from [`DefaultCoder::resolve_field_map`] for `schema`.
     pub field_map: Option<&'a FieldMap>,
+    /// Compiled wire plan for `schema` when decoding dynamic [`Row`](crate::schema::Row) values.
+    pub(crate) row_plan: Option<&'a Arc<super::row::RowPlan>>,
     /// Runner state stream reader for state-backed iterables.
     pub state_reader: Option<&'a Arc<dyn super::iterable::StateStreamReader>>,
 }
@@ -101,6 +104,7 @@ impl<'a> DecodeContext<'a> {
         Self {
             schema: None,
             field_map: None,
+            row_plan: None,
             state_reader: None,
         }
     }
@@ -128,6 +132,11 @@ impl<'a> DecodeContext<'a> {
         self.state_reader = Some(state_reader);
         self
     }
+
+    /// Decodes one element from a complete element slice.
+    pub(crate) fn decode_bytes<T: DefaultCoder>(&self, mut bytes: &[u8]) -> Result<T, CoderError> {
+        T::decode_in_context(&mut bytes, Context::Nested, self)
+    }
 }
 
 impl fmt::Debug for DecodeContext<'_> {
@@ -136,7 +145,153 @@ impl fmt::Debug for DecodeContext<'_> {
             .field("schema", &self.schema)
             .field("field_map", &self.field_map)
             .field("has_state_reader", &self.state_reader.is_some())
+            .field("has_row_plan", &self.row_plan.is_some())
             .finish()
+    }
+}
+
+/// Cached compilation state of a [`RowPlan`](super::row::RowPlan) for a writer schema.
+#[derive(Clone, Debug)]
+enum CachedRowPlan {
+    Pending,
+    Compiled(Arc<super::row::RowPlan>),
+    Unsupported,
+}
+
+impl CachedRowPlan {
+    fn as_ref(&self) -> Option<&Arc<super::row::RowPlan>> {
+        match self {
+            Self::Compiled(plan) => Some(plan),
+            Self::Pending | Self::Unsupported => None,
+        }
+    }
+}
+
+/// Cached schema resolution for [`FieldMapCache`]: the writer schema, optional struct
+/// [`FieldMap`], and compiled [`RowPlan`](super::row::RowPlan) when decoding dynamic rows.
+#[derive(Clone, Debug)]
+struct ResolvedSchema {
+    schema: Arc<crate::schema::Schema>,
+    field_map: Option<FieldMap>,
+    row_plan: CachedRowPlan,
+}
+
+/// Keeps the [`FieldMap`] and compiled row plan of type `T` for the last writer schema. A hit
+/// costs one pointer compare, so call [`get`](Self::get) or [`decode`](Self::decode) per element.
+pub struct FieldMapCache<T> {
+    resolved: Option<ResolvedSchema>,
+    _marker: PhantomData<fn() -> T>,
+}
+
+// Bypasses a `T: Debug` bound because `PhantomData<fn() -> T>` holds no `T`.
+impl<T> fmt::Debug for FieldMapCache<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FieldMapCache")
+            .field("resolved", &self.resolved)
+            .finish()
+    }
+}
+
+// Bypasses a `T: Clone` bound because `PhantomData<fn() -> T>` holds no `T`.
+impl<T> Clone for FieldMapCache<T> {
+    fn clone(&self) -> Self {
+        Self {
+            resolved: self.resolved.clone(),
+            _marker: PhantomData,
+        }
+    }
+}
+
+// Bypasses a `T: Default` bound because `PhantomData<fn() -> T>` holds no `T`.
+impl<T> Default for FieldMapCache<T> {
+    fn default() -> Self {
+        Self {
+            resolved: None,
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<T> FieldMapCache<T> {
+    /// Creates an empty field map cache for `T`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl<T: DefaultCoder> FieldMapCache<T> {
+    fn resolve_entry(
+        &mut self,
+        schema: &Arc<crate::schema::Schema>,
+    ) -> Result<&mut ResolvedSchema, crate::schema::SchemaError> {
+        let hit = self
+            .resolved
+            .as_ref()
+            .is_some_and(|cached| Arc::ptr_eq(&cached.schema, schema));
+        if !hit {
+            let field_map = T::resolve_field_map(schema)?;
+            return Ok(self.resolved.insert(ResolvedSchema {
+                schema: Arc::clone(schema),
+                field_map,
+                row_plan: CachedRowPlan::Pending,
+            }));
+        }
+        #[expect(clippy::expect_used, reason = "hit confirmed self.resolved is Some")]
+        Ok(self.resolved.as_mut().expect("cached schema present"))
+    }
+
+    /// Returns [`DefaultCoder::resolve_field_map`] of `T` for `schema`. Resolves again only
+    /// when `schema` is a different `Arc`. Returns `Ok(None)` when `schema` is `None` or `T`
+    /// has no field map.
+    pub fn get(
+        &mut self,
+        schema: Option<&Arc<crate::schema::Schema>>,
+    ) -> Result<Option<&FieldMap>, crate::schema::SchemaError> {
+        match schema {
+            Some(schema) => Ok(self.resolve_entry(schema)?.field_map.as_ref()),
+            None => Ok(None),
+        }
+    }
+
+    /// Builds a [`DecodeContext`] carrying the cached [`FieldMap`] and compiled row plan.
+    pub(crate) fn decode_context<'a>(
+        &'a mut self,
+        schema: Option<&'a Arc<crate::schema::Schema>>,
+        state_reader: Option<&'a Arc<dyn super::iterable::StateStreamReader>>,
+    ) -> Result<DecodeContext<'a>, crate::schema::SchemaError> {
+        let (field_map, row_plan) = match schema {
+            Some(schema) => {
+                let resolved = self.resolve_entry(schema)?;
+                if resolved.field_map.is_none()
+                    && matches!(resolved.row_plan, CachedRowPlan::Pending)
+                {
+                    resolved.row_plan = match super::row::RowPlan::compile(Arc::clone(schema)) {
+                        Ok(plan) => CachedRowPlan::Compiled(Arc::new(plan)),
+                        Err(_) => CachedRowPlan::Unsupported,
+                    };
+                }
+                (resolved.field_map.as_ref(), resolved.row_plan.as_ref())
+            }
+            None => (None, None),
+        };
+        Ok(DecodeContext {
+            schema,
+            field_map,
+            row_plan,
+            state_reader,
+        })
+    }
+
+    /// Decodes one element of `T` from `bytes` with the field map for `schema`.
+    pub fn decode(
+        &mut self,
+        bytes: &[u8],
+        schema: Option<&Arc<crate::schema::Schema>>,
+        state_reader: Option<&Arc<dyn super::iterable::StateStreamReader>>,
+    ) -> Result<T, CoderError> {
+        let cx = self.decode_context(schema, state_reader)?;
+        cx.decode_bytes(bytes)
     }
 }
 

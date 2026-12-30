@@ -23,8 +23,72 @@
 //!
 //! [`RowCoder`]: super::RowCoder
 
-use crate::coders::standard::{VarIntCoder, WireError};
+use std::fmt;
+use std::io::{self, ErrorKind};
+
+use crate::coders::standard::{MAX_SINGLE_BYTE_VARINT, VarIntCoder, WireError, decode_varint_wire};
 use crate::coders::traits::CoderError;
+
+/// Maximum field count whose null-bitmask header fits in the stack scratch buffer.
+const STACK_HEADER_MAX_FIELDS: usize = 64;
+/// Byte count of a single-byte field count plus single-byte bitmask length prefix.
+const HEADER_PREFIX_LEN: usize = 2;
+/// Stack buffer length for headers up to [`STACK_HEADER_MAX_FIELDS`] fields.
+const STACK_HEADER_BUF_LEN: usize = HEADER_PREFIX_LEN + STACK_HEADER_MAX_FIELDS / 8;
+
+/// Error returned by [`read_row_header_slow`], keeping row-specific variants off [`WireError`].
+#[derive(Clone, Copy, Debug)]
+enum RowHeaderError {
+    Wire(WireError),
+    FieldCountMismatch { expected: usize, got: i64 },
+    InvalidBitmaskLen { got: i64, max: usize, fields: usize },
+}
+
+impl From<WireError> for RowHeaderError {
+    fn from(error: WireError) -> Self {
+        Self::Wire(error)
+    }
+}
+
+impl fmt::Display for RowHeaderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Wire(error) => error.fmt(f),
+            Self::FieldCountMismatch { expected, got } => {
+                write!(
+                    f,
+                    "Row field count mismatch: expected {expected}, got {got}"
+                )
+            }
+            Self::InvalidBitmaskLen { got, max, fields } => write!(
+                f,
+                "Invalid row null bitmask length {got} (expected 0..={max} for {fields} fields)"
+            ),
+        }
+    }
+}
+
+impl From<RowHeaderError> for io::Error {
+    fn from(error: RowHeaderError) -> Self {
+        match error {
+            RowHeaderError::Wire(wire) => wire.into(),
+            RowHeaderError::FieldCountMismatch { .. }
+            | RowHeaderError::InvalidBitmaskLen { .. } => {
+                Self::new(ErrorKind::InvalidData, error.to_string())
+            }
+        }
+    }
+}
+
+impl From<RowHeaderError> for CoderError {
+    fn from(error: RowHeaderError) -> Self {
+        match error {
+            RowHeaderError::Wire(wire) => wire.into(),
+            RowHeaderError::FieldCountMismatch { .. }
+            | RowHeaderError::InvalidBitmaskLen { .. } => Self::Format(error.to_string()),
+        }
+    }
+}
 
 fn encode_usize_varint(value: usize, output: &mut Vec<u8>) {
     let raw = i64::try_from(value).unwrap_or(i64::MAX);
@@ -34,7 +98,7 @@ fn encode_usize_varint(value: usize, output: &mut Vec<u8>) {
 /// Writes the header for a row with no null fields.
 fn write_present_row_header(num_fields: usize, output: &mut Vec<u8>) {
     if let Ok(small) = u8::try_from(num_fields)
-        && small < 0x80
+        && small <= MAX_SINGLE_BYTE_VARINT
     {
         output.extend_from_slice(&[small, 0]);
     } else {
@@ -45,21 +109,21 @@ fn write_present_row_header(num_fields: usize, output: &mut Vec<u8>) {
 
 /// Writes the header for a row known to have at least one null field.
 fn write_null_row_header(num_fields: usize, is_null: impl Fn(usize) -> bool, output: &mut Vec<u8>) {
-    if let Ok(small_fields) = u8::try_from(num_fields)
-        && small_fields <= 64
+    if num_fields <= STACK_HEADER_MAX_FIELDS
+        && let Ok(small_fields) = u8::try_from(num_fields)
     {
         let bitmask_bytes = num_fields.div_ceil(8);
-        let mut buf = [0u8; 10];
+        let mut buf = [0u8; STACK_HEADER_BUF_LEN];
         buf[0] = small_fields;
         if let Ok(small_mask) = u8::try_from(bitmask_bytes) {
             buf[1] = small_mask;
         }
         for position in (0..num_fields).filter(|&position| is_null(position)) {
-            if let Some(byte) = buf.get_mut(2 + position / 8) {
+            if let Some(byte) = buf.get_mut(HEADER_PREFIX_LEN + position / 8) {
                 *byte |= 1 << (position % 8);
             }
         }
-        if let Some(header) = buf.get(..2 + bitmask_bytes) {
+        if let Some(header) = buf.get(..HEADER_PREFIX_LEN + bitmask_bytes) {
             output.extend_from_slice(header);
         }
         return;
@@ -100,50 +164,72 @@ pub(crate) fn write_row_header(
     }
 }
 
+/// Reads a row header with 127 or fewer fields and a single-byte bitmask length.
+///
+/// Returns `None` on mismatch, multi-byte varints, or truncated input so callers fall back to
+/// [`read_row_header_slow`].
+fn try_read_short_row_header<'a>(expected_fields: usize, input: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let expected_byte = u8::try_from(expected_fields)
+        .ok()
+        .filter(|&n| n <= MAX_SINGLE_BYTE_VARINT)?;
+    let [count, raw_mask_len, rest @ ..] = *input else {
+        return None;
+    };
+    if *count != expected_byte {
+        return None;
+    }
+    // For 127 or fewer fields, ceil(fields / 8) is at most 16. Any valid mask length fits in
+    // one varint byte, and any multi-byte varint (>= 128) fails this bound.
+    let mask_len = usize::from(*raw_mask_len);
+    if mask_len > expected_fields.div_ceil(8) {
+        return None;
+    }
+    let (mask, tail) = rest.split_at_checked(mask_len)?;
+    *input = tail;
+    Some(mask)
+}
+
 /// Reads the field count and borrows the null bitmask. Returns an error if the field count
 /// is not `expected_fields` or the bitmask exceeds the byte count for `expected_fields`.
 pub(crate) fn read_row_header<'a>(
     expected_fields: usize,
     input: &mut &'a [u8],
 ) -> Result<&'a [u8], CoderError> {
-    if expected_fields < 0x80
-        && let [count, mask_len, rest @ ..] = *input
-        && usize::from(*count) == expected_fields
-    {
-        let mask_len = usize::from(*mask_len);
-        if mask_len == 0 {
-            *input = rest;
-            return Ok(&[]);
-        }
-        if mask_len <= expected_fields.div_ceil(8)
-            && let Some((mask, tail)) = rest.split_at_checked(mask_len)
-        {
-            *input = tail;
-            return Ok(mask);
-        }
+    if let Some(mask) = try_read_short_row_header(expected_fields, input) {
+        return Ok(mask);
     }
-    read_row_header_slow(expected_fields, input)
+    read_row_header_slow(expected_fields, input).map_err(Into::into)
+}
+
+/// Reads the field count and borrows the null bitmask for `io::Error` callers.
+pub(crate) fn read_row_header_io<'a>(
+    expected_fields: usize,
+    input: &mut &'a [u8],
+) -> Result<&'a [u8], io::Error> {
+    if let Some(mask) = try_read_short_row_header(expected_fields, input) {
+        return Ok(mask);
+    }
+    read_row_header_slow(expected_fields, input).map_err(Into::into)
 }
 
 fn read_row_header_slow<'a>(
     expected_fields: usize,
     input: &mut &'a [u8],
-) -> Result<&'a [u8], CoderError> {
-    let raw_fields = VarIntCoder::decode_varint(input)?;
+) -> Result<&'a [u8], RowHeaderError> {
+    let raw_fields = decode_varint_wire(input)?;
     let num_fields = usize::try_from(raw_fields).ok();
     if num_fields != Some(expected_fields) {
-        return Err(WireError::RowFieldCountMismatch {
+        return Err(RowHeaderError::FieldCountMismatch {
             expected: expected_fields,
             got: raw_fields,
-        }
-        .into());
+        });
     }
-    let raw_bitmask_len = VarIntCoder::decode_varint(input)?;
+    let raw_bitmask_len = decode_varint_wire(input)?;
     let max_bitmask_len = expected_fields.div_ceil(8);
     let bitmask_len = usize::try_from(raw_bitmask_len)
         .ok()
         .filter(|&len| len <= max_bitmask_len)
-        .ok_or(WireError::InvalidRowBitmaskLen {
+        .ok_or(RowHeaderError::InvalidBitmaskLen {
             got: raw_bitmask_len,
             max: max_bitmask_len,
             fields: expected_fields,
