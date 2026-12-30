@@ -22,3 +22,6 @@
 mod batched_dofn_test;
 mod failure_coder_test;
 mod registered_dofn_test;
+mod timer_builder_test;
+mod timer_test;
+mod timestamp_skew_test;
