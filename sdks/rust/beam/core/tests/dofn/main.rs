@@ -24,4 +24,5 @@ mod common;
 mod failure_coder_test;
 mod registered_dofn_test;
 mod state_row_schema_test;
+mod state_test;
 mod stateful_dofn_test;
