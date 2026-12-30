@@ -20,5 +20,8 @@
 //! DoFn, failure coder, and bundle context tests.
 
 mod batched_dofn_test;
+mod common;
 mod failure_coder_test;
 mod registered_dofn_test;
+mod state_row_schema_test;
+mod stateful_dofn_test;
