@@ -18,4 +18,7 @@
  */
 
 mod restriction_tracker_test;
+mod sdf_dynamic_split_test;
+mod sdf_lifecycle_test;
+mod sdf_multi_window_test;
 mod sdf_test;
