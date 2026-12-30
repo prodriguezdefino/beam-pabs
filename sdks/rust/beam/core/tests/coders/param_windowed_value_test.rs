@@ -390,10 +390,13 @@ fn kv_key_coder_id_and_skip_see_through_the_wrapper() {
 
 #[test]
 fn extract_row_schema_sees_through_the_wrapper() {
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("id", FieldType::int64()),
-        Field::new("name", FieldType::string()),
-    ]));
+    let schema = Arc::new(
+        Schema::new(vec![
+            Field::new("id", FieldType::int64()),
+            Field::new("name", FieldType::string()),
+        ])
+        .expect("test schema"),
+    );
     let coders = HashMap::from([
         (
             "pwv".to_string(),

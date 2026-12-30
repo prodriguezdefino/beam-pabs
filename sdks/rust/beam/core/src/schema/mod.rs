@@ -23,11 +23,13 @@
 //! SchemaTransforms and SQL transforms use schemas as their payload representation.
 
 mod error;
+pub(crate) mod logical;
 mod proto;
 mod row;
 mod typed_value;
 mod types;
 
 pub use error::*;
+pub use logical::{URN_DATE, URN_DECIMAL, URN_MICROS_INSTANT, URN_MILLIS_INSTANT};
 pub use row::*;
 pub use types::*;

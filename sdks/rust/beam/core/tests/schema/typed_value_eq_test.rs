@@ -94,7 +94,12 @@ fn assert_container_eq_normalizes(p: &ElemPair) {
     assert_eq_sym(&rust_map, &proto_map);
     assert_ne_sym(&rust_map, &diff_map);
 
-    let row_schema = Arc::new(Schema::builder().field("f", p.field_type.clone()).build());
+    let row_schema = Arc::new(
+        Schema::builder()
+            .field("f", p.field_type.clone())
+            .build()
+            .expect("row schema"),
+    );
     let row_type = FieldType::row(Arc::clone(&row_schema));
     let build_row_tv = |val: Option<FieldValue>| {
         let row = Row::new(Arc::clone(&row_schema), vec![val]).expect("row");
@@ -147,8 +152,8 @@ fn typed_value_equality_normalizes_map_nulls() {
     );
     assert_eq_sym(&rust_map, &other_sdk_map);
 
-    let rust_schema = Schema::new(Vec::new()).with_option(SchemaOption::new("m", rust_map));
-    let proto_schema = Schema::new(Vec::new()).with_option(SchemaOption::new("m", other_sdk_map));
+    let rust_schema = Schema::default().with_option(SchemaOption::new("m", rust_map));
+    let proto_schema = Schema::default().with_option(SchemaOption::new("m", other_sdk_map));
     assert_eq_sym(&rust_schema, &proto_schema);
 }
 
@@ -353,7 +358,8 @@ fn typed_value_equality_compares_all_elements_when_proto_row_count_mismatches() 
     let row_ft = FieldType::row(
         Schema::builder()
             .field("f", nullable_custom_logical())
-            .build(),
+            .build()
+            .expect("row schema"),
     );
     let one_val = decode_proto(&row_ft, proto_row_value(vec![wrapped_null.clone()]));
     let extra_a = decode_proto(

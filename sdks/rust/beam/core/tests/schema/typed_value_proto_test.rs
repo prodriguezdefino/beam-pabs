@@ -212,7 +212,12 @@ fn typed_value_rejects_null_inside_non_nullable_proto_array_and_iterable() {
 
 #[test]
 fn typed_value_rejects_invalid_proto_row_counts_and_field_values() {
-    let row_type = FieldType::row(Schema::builder().field("a", FieldType::int64()).build());
+    let row_type = FieldType::row(
+        Schema::builder()
+            .field("a", FieldType::int64())
+            .build()
+            .expect("row schema"),
+    );
     let cases = [
         (
             proto_row_value(Vec::new()),
@@ -445,6 +450,7 @@ fn typed_value_round_trips_through_schema_option_and_logical_argument_proto() {
             ),
         ),
     ])
+    .expect("logical schema")
     .with_option(opt.clone())
     .with_option(null_opt.clone());
 
@@ -459,7 +465,7 @@ fn typed_value_round_trips_through_schema_option_and_logical_argument_proto() {
     for (index, expected_arg, expected_val) in
         [(0, &arg, Some(FieldValue::Int32(10))), (1, &null_arg, None)]
     {
-        match &decoded.fields[index].field_type.type_info {
+        match &decoded.fields()[index].field_type.type_info {
             TypeInfo::Logical { argument, .. } => {
                 let decoded_arg = argument.as_deref().expect("argument");
                 assert_eq!(decoded_arg, expected_arg);

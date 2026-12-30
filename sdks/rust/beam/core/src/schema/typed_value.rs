@@ -150,8 +150,8 @@ fn proto_kind_eq(type_info: Option<&TypeInfo>, left: &Proto, right: &Proto) -> b
                 return false;
             }
             match type_info {
-                Some(TypeInfo::Row(schema)) if schema.fields.len() == l.values.len() => schema
-                    .fields
+                Some(TypeInfo::Row(schema)) if schema.num_fields() == l.values.len() => schema
+                    .fields()
                     .iter()
                     .zip(l.values.iter().zip(&r.values))
                     .all(|(field, (lv, rv))| {
@@ -328,7 +328,7 @@ fn value_to_proto_with_type_info(
         TypeInfo::Row(schema) => match value {
             FieldValue::Row(row) if row.schema() == schema => Proto::RowValue(proto::Row {
                 values: schema
-                    .fields
+                    .fields()
                     .iter()
                     .zip(row.into_values())
                     .map(|(field, value)| nullable_value_to_proto(&field.field_type, value))
@@ -444,14 +444,14 @@ fn value_from_proto(
         },
         TypeInfo::Row(schema) => match proto_kind {
             Proto::RowValue(row) => {
-                if row.values.len() != schema.fields.len() {
+                if row.values.len() != schema.num_fields() {
                     return Err(SchemaError::ValueCountMismatch {
-                        expected: schema.fields.len(),
+                        expected: schema.num_fields(),
                         actual: row.values.len(),
                     });
                 }
                 let values = schema
-                    .fields
+                    .fields()
                     .iter()
                     .zip(&row.values)
                     .map(|(field, value)| value_from_proto(&field.field_type, Some(value)))

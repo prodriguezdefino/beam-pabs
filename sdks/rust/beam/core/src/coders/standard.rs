@@ -24,6 +24,59 @@ use std::io::Write;
 use super::traits::{Coder, CoderError, CoderRegistry, Context, DefaultCoder};
 use super::{URN_BOOL, URN_BYTES, URN_DOUBLE, URN_STRING_UTF8, URN_VARINT};
 
+/// Compact error payload for wire helpers so cold formatting stays out of hot decode paths.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum WireError {
+    UnexpectedEof { wanted: usize, left: usize },
+    NegativeLength(i64),
+    LengthExceedsInput(i64),
+    LengthExceedsI64(usize),
+    LengthExceedsI32(usize),
+    NegativeElementCount(i32),
+    InvalidBoolByte(u8),
+    InvalidPresenceByte(u8),
+    Int32OutOfRange(i64),
+    RowFieldCountMismatch { expected: usize, got: i64 },
+    InvalidRowBitmaskLen { got: i64, max: usize, fields: usize },
+}
+
+impl From<WireError> for CoderError {
+    fn from(error: WireError) -> Self {
+        match error {
+            WireError::UnexpectedEof { wanted, left } => Self::Io(unexpected_eof(wanted, left)),
+            WireError::NegativeLength(raw_len) => {
+                Self::Format(format!("Negative length: {raw_len}"))
+            }
+            WireError::LengthExceedsInput(raw_len) => Self::Io(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                format!("length {raw_len} exceeds remaining input"),
+            )),
+            WireError::LengthExceedsI64(len) => Self::Format(format!("length {len} exceeds i64")),
+            WireError::LengthExceedsI32(len) => {
+                Self::Format(format!("length {len} exceeds the i32 wire limit"))
+            }
+            WireError::NegativeElementCount(count) => {
+                Self::Format(format!("Negative element count: {count}"))
+            }
+            WireError::InvalidBoolByte(byte) => {
+                Self::Format(format!("Invalid boolean byte: {byte}"))
+            }
+            WireError::InvalidPresenceByte(byte) => {
+                Self::Format(format!("Invalid nullable presence byte: {byte}"))
+            }
+            WireError::Int32OutOfRange(value) => {
+                Self::Format(format!("Int32 field value {value} is out of range"))
+            }
+            WireError::RowFieldCountMismatch { expected, got } => Self::Format(format!(
+                "Row field count mismatch: expected {expected}, got {got}"
+            )),
+            WireError::InvalidRowBitmaskLen { got, max, fields } => Self::Format(format!(
+                "Invalid row null bitmask length {got} (expected 0..={max} for {fields} fields)"
+            )),
+        }
+    }
+}
+
 fn unexpected_eof(wanted: usize, left: usize) -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::UnexpectedEof,
@@ -48,100 +101,219 @@ pub(super) fn consumed<'a>(start: &'a [u8], rest: &[u8]) -> &'a [u8] {
     start.get(..len).unwrap_or_default()
 }
 
-pub(super) fn read_array<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], std::io::Error> {
+pub(crate) fn read_array<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], std::io::Error> {
     let bytes = take_bytes(input, N)?;
     let mut buf = [0u8; N];
     buf.copy_from_slice(bytes);
     Ok(buf)
 }
 
+fn invalid_bool_io(byte: u8) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("Invalid boolean byte: {byte}"),
+    )
+}
+
 /// Reads one strict Beam boolean wire byte (`0` is false, `1` is true, other bytes fail).
 pub(super) fn read_bool_byte(input: &mut &[u8]) -> Result<bool, std::io::Error> {
-    let [byte] = read_array(input)?;
+    let Some((&byte, rest)) = input.split_first() else {
+        return Err(unexpected_eof(1, 0));
+    };
+    *input = rest;
     match byte {
         0 => Ok(false),
         1 => Ok(true),
-        other => Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("Invalid boolean byte: {other}"),
-        )),
+        other => Err(invalid_bool_io(other)),
     }
 }
 
+/// Writes a boolean as one byte: 0 is false and 1 is true.
+pub(crate) fn write_bool(value: bool, output: &mut Vec<u8>) {
+    output.push(u8::from(value));
+}
+
+/// Reads a boolean byte. A byte other than 0 or 1 is an error.
+pub(crate) fn read_bool(input: &mut &[u8]) -> Result<bool, CoderError> {
+    let Some((&byte, rest)) = input.split_first() else {
+        return Err(WireError::UnexpectedEof { wanted: 1, left: 0 }.into());
+    };
+    *input = rest;
+    match byte {
+        0 => Ok(false),
+        1 => Ok(true),
+        other => Err(WireError::InvalidBoolByte(other).into()),
+    }
+}
+
+/// Checks a nullable presence byte: `0` is absent (`false`), `1` is present (`true`), and
+/// any other byte is [`CoderError::Format`].
+pub(crate) fn parse_presence(byte: u8) -> Result<bool, CoderError> {
+    match byte {
+        0 => Ok(false),
+        1 => Ok(true),
+        other => Err(WireError::InvalidPresenceByte(other).into()),
+    }
+}
+
+/// Reads the presence byte of a nullable container element (`0` = absent, `1` = present).
+pub(crate) fn read_presence(input: &mut &[u8]) -> Result<bool, CoderError> {
+    let Some((&byte, rest)) = input.split_first() else {
+        return Err(WireError::UnexpectedEof { wanted: 1, left: 0 }.into());
+    };
+    *input = rest;
+    parse_presence(byte)
+}
+
+pub(crate) fn write_i8(value: i8, output: &mut Vec<u8>) {
+    output.extend_from_slice(&value.to_be_bytes());
+}
+
+pub(crate) fn read_i8(input: &mut &[u8]) -> Result<i8, std::io::Error> {
+    read_array(input).map(i8::from_be_bytes)
+}
+
+/// Writes a fixed-width big-endian `i16`, the only fixed-width integer of the row format.
+pub(crate) fn write_i16(value: i16, output: &mut Vec<u8>) {
+    output.extend_from_slice(&value.to_be_bytes());
+}
+
+pub(crate) fn read_i16(input: &mut &[u8]) -> Result<i16, std::io::Error> {
+    read_array(input).map(i16::from_be_bytes)
+}
+
+/// Writes an `i32` as an unsigned 32-bit varint (five bytes for negative values) for
+/// `beam:coder:row:v1`.
+pub(crate) fn write_i32_varint(value: i32, output: &mut Vec<u8>) {
+    VarIntCoder::encode_varint_to_vec(i64::from(value.cast_unsigned()), output);
+}
+
+/// Reads an unsigned 32-bit varint (`0..=u32::MAX`) and converts it to `i32`.
+pub(crate) fn read_i32_varint(input: &mut &[u8]) -> Result<i32, CoderError> {
+    let n = VarIntCoder::decode_varint(input)?;
+    u32::try_from(n)
+        .map(u32::cast_signed)
+        .map_err(|_| WireError::Int32OutOfRange(n).into())
+}
+
+pub(crate) fn write_f32(value: f32, output: &mut Vec<u8>) {
+    output.extend_from_slice(&value.to_be_bytes());
+}
+
+pub(crate) fn read_f32(input: &mut &[u8]) -> Result<f32, std::io::Error> {
+    read_array(input).map(f32::from_be_bytes)
+}
+
+pub(crate) fn write_f64(value: f64, output: &mut Vec<u8>) {
+    output.extend_from_slice(&value.to_be_bytes());
+}
+
+pub(crate) fn read_f64(input: &mut &[u8]) -> Result<f64, std::io::Error> {
+    read_array(input).map(f64::from_be_bytes)
+}
+
 /// Encodes big-endian milliseconds with the sign bit flipped, so byte order matches time order.
-pub(super) const fn encode_timestamp(millis: i64) -> [u8; 8] {
+pub(crate) const fn encode_timestamp(millis: i64) -> [u8; 8] {
     ((millis as u64) ^ (1 << 63)).to_be_bytes()
 }
 
-fn decode_timestamp(bytes: [u8; 8]) -> i64 {
+pub(crate) fn decode_timestamp(bytes: [u8; 8]) -> i64 {
     (u64::from_be_bytes(bytes) ^ (1 << 63)) as i64
 }
 
 /// Reads a timestamp written by [`encode_timestamp`].
-pub(super) fn read_timestamp(input: &mut &[u8]) -> Result<i64, std::io::Error> {
+pub(crate) fn read_timestamp(input: &mut &[u8]) -> Result<i64, std::io::Error> {
     read_array(input).map(decode_timestamp)
 }
 
-/// Reads `len` bytes into a new buffer. The length is checked against the input first, so a
-/// corrupt length cannot allocate more than the input holds.
-pub(super) fn read_exact_vec(input: &mut &[u8], len: usize) -> Result<Vec<u8>, std::io::Error> {
-    take_bytes(input, len).map(<[u8]>::to_vec)
-}
-
-pub(super) fn read_be_i32(input: &mut &[u8]) -> Result<i32, std::io::Error> {
+pub(crate) fn read_be_i32(input: &mut &[u8]) -> Result<i32, std::io::Error> {
     Ok(i32::from_be_bytes(read_array(input)?))
 }
 
+/// Reads a 32-bit big-endian element count. A negative count is an error: it would read zero
+/// elements and leave the input on the wrong byte.
+pub(crate) fn read_count(input: &mut &[u8]) -> Result<usize, CoderError> {
+    let count = read_be_i32(input)?;
+    usize::try_from(count).map_err(|_| WireError::NegativeElementCount(count).into())
+}
+
 /// Writes a collection length as the 32-bit big-endian count of the wire format.
-pub(super) fn write_count(len: usize, output: &mut Vec<u8>) -> Result<(), CoderError> {
-    let count = i32::try_from(len)
-        .map_err(|_| CoderError::Format(format!("length {len} exceeds the i32 wire limit")))?;
-    Ok(output.write_all(&count.to_be_bytes())?)
-}
-
-/// Reads a varint length prefix. A negative length is an error, not a huge `usize`.
-pub(super) fn read_varint_len(input: &mut &[u8]) -> Result<usize, CoderError> {
-    let raw_len = VarIntCoder::decode_varint(input)?;
-    if raw_len < 0 {
-        return Err(CoderError::Format(format!("Negative length: {raw_len}")));
-    }
-    usize::try_from(raw_len).map_err(|_| {
-        std::io::Error::new(
-            std::io::ErrorKind::UnexpectedEof,
-            format!("length {raw_len} exceeds remaining input"),
-        )
-        .into()
-    })
-}
-
-/// Reads a varint-length-prefixed byte slice from `input` without copying.
-pub(super) fn read_nested_bytes<'a>(input: &mut &'a [u8]) -> Result<&'a [u8], CoderError> {
-    let len = read_varint_len(input)?;
-    Ok(take_bytes(input, len)?)
+pub(crate) fn write_count(len: usize, output: &mut Vec<u8>) -> Result<(), CoderError> {
+    let count = i32::try_from(len).map_err(|_| WireError::LengthExceedsI32(len))?;
+    output.extend_from_slice(&count.to_be_bytes());
+    Ok(())
 }
 
 /// Writes a byte payload, with a varint length prefix in `Nested` context.
-fn write_bytes(value: &[u8], output: &mut Vec<u8>, context: Context) -> Result<(), CoderError> {
+pub(crate) fn write_bytes(
+    value: &[u8],
+    output: &mut Vec<u8>,
+    context: Context,
+) -> Result<(), CoderError> {
     if context == Context::Nested {
-        VarIntCoder::encode_varint(value.len() as i64, output)?;
+        write_nested_len(value.len(), output)?;
     }
-    output.write_all(value)?;
+    output.extend_from_slice(value);
+    Ok(())
+}
+
+fn write_nested_len(len: usize, output: &mut Vec<u8>) -> Result<(), CoderError> {
+    if let Ok(small) = u8::try_from(len)
+        && small < 0x80
+    {
+        output.push(small);
+        return Ok(());
+    }
+    write_nested_len_slow(len, output)
+}
+
+fn write_nested_len_slow(len: usize, output: &mut Vec<u8>) -> Result<(), CoderError> {
+    let len = i64::try_from(len).map_err(|_| WireError::LengthExceedsI64(len))?;
+    VarIntCoder::encode_varint_to_vec(len, output);
     Ok(())
 }
 
 /// Reads a byte payload: varint length-prefixed in `Nested` context, else the rest of the stream.
-fn read_bytes(input: &mut &[u8], context: Context) -> Result<Vec<u8>, CoderError> {
+pub(crate) fn read_bytes(input: &mut &[u8], context: Context) -> Result<Vec<u8>, CoderError> {
     match context {
-        Context::Nested => {
-            let len = read_varint_len(input)?;
-            Ok(read_exact_vec(input, len)?)
-        }
+        Context::Nested => read_nested_bytes(input).map(<[u8]>::to_vec),
         Context::WholeStream => Ok(std::mem::take(input).to_vec()),
     }
 }
 
+/// Borrows a varint length-prefixed byte payload.
+pub(crate) fn read_nested_bytes<'a>(input: &mut &'a [u8]) -> Result<&'a [u8], CoderError> {
+    if let Some((&first, rest)) = input.split_first()
+        && first < 0x80
+        && let Some((bytes, tail)) = rest.split_at_checked(usize::from(first))
+    {
+        *input = tail;
+        return Ok(bytes);
+    }
+    read_nested_bytes_slow(input)
+}
+
+fn read_nested_bytes_slow<'a>(input: &mut &'a [u8]) -> Result<&'a [u8], CoderError> {
+    let raw_len = VarIntCoder::decode_varint(input)?;
+    if raw_len < 0 {
+        return Err(WireError::NegativeLength(raw_len).into());
+    }
+    let Ok(len) = usize::try_from(raw_len) else {
+        return Err(WireError::LengthExceedsInput(raw_len).into());
+    };
+    let Some((bytes, tail)) = input.split_at_checked(len) else {
+        return Err(WireError::UnexpectedEof {
+            wanted: len,
+            left: input.len(),
+        }
+        .into());
+    };
+    *input = tail;
+    Ok(bytes)
+}
+
 /// Decodes an iterable without a state channel.
-pub(super) fn decode_iterable<T>(
+pub(crate) fn decode_iterable<T>(
     input: &mut &[u8],
     decode_element: impl FnMut(&mut &[u8]) -> Result<T, CoderError>,
 ) -> Result<Vec<T>, CoderError> {
@@ -188,9 +360,7 @@ impl DefaultCoder for String {
     }
 
     fn skip_nested(input: &mut &[u8]) -> Result<(), CoderError> {
-        let len = read_varint_len(input)?;
-        take_bytes(input, len)?;
-        Ok(())
+        read_nested_bytes(input).map(|_| ())
     }
 
     fn register_coder<R: CoderRegistry + ?Sized>(registry: &R) -> String {
@@ -237,9 +407,7 @@ impl DefaultCoder for Vec<u8> {
     }
 
     fn skip_nested(input: &mut &[u8]) -> Result<(), CoderError> {
-        let len = read_varint_len(input)?;
-        take_bytes(input, len)?;
-        Ok(())
+        read_nested_bytes(input).map(|_| ())
     }
 
     fn register_coder<R: CoderRegistry + ?Sized>(registry: &R) -> String {
@@ -263,17 +431,12 @@ impl Coder<bool> for BoolCoder {
         output: &mut Vec<u8>,
         _context: Context,
     ) -> Result<(), CoderError> {
-        output.write_all(&[u8::from(*value)])?;
+        write_bool(*value, output);
         Ok(())
     }
 
     fn decode(&self, input: &mut &[u8], _context: Context) -> Result<bool, CoderError> {
-        let [byte] = read_array(input)?;
-        match byte {
-            0 => Ok(false),
-            1 => Ok(true),
-            other => Err(CoderError::Format(format!("Invalid boolean byte: {other}"))),
-        }
+        read_bool(input)
     }
 }
 
@@ -602,9 +765,7 @@ impl DefaultCoder for () {
     }
 
     fn skip_nested(input: &mut &[u8]) -> Result<(), CoderError> {
-        let len = read_varint_len(input)?;
-        take_bytes(input, len)?;
-        Ok(())
+        read_nested_bytes(input).map(|_| ())
     }
 
     fn register_coder<R: CoderRegistry + ?Sized>(registry: &R) -> String {

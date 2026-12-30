@@ -56,7 +56,8 @@ pub(super) fn nan_option_schema() -> Arc<Schema> {
         Schema::builder()
             .field("id", FieldType::int64())
             .option(nan_opt)
-            .build(),
+            .build()
+            .expect("nan option schema"),
     )
 }
 

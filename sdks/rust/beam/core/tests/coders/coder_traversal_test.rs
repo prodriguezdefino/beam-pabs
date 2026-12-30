@@ -501,7 +501,8 @@ fn kv_key_coder_id_and_extract_row_schema_unwrap_and_reject_invalid_graphs() {
     let schema = Schema::new(vec![
         Field::new("id", FieldType::int64()),
         Field::new("name", FieldType::string()),
-    ]);
+    ])
+    .unwrap();
     let mut coders = coders_with(&[
         ("kv", URN_KV, &["string", "varint"]),
         ("kv_one", URN_KV, &["string"]),

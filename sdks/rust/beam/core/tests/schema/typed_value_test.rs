@@ -196,7 +196,8 @@ fn typed_value_round_trips_nested_row_and_rejects_invalid_rows() {
         Schema::builder()
             .field("precision", FieldType::int32())
             .nullable_field("scale", FieldType::int32())
-            .build(),
+            .build()
+            .expect("inner schema"),
     );
     let row = Row::builder(Arc::clone(&inner))
         .with_value(10i32)
@@ -225,7 +226,12 @@ fn typed_value_round_trips_nested_row_and_rejects_invalid_rows() {
         assert_eq!(nan_tv.value(), Ok(Some(FieldValue::Row(nan_row.clone()))));
     }
 
-    let other_schema = Arc::new(Schema::builder().field("x", FieldType::int64()).build());
+    let other_schema = Arc::new(
+        Schema::builder()
+            .field("x", FieldType::int64())
+            .build()
+            .expect("other schema"),
+    );
     let wrong_row = Row::builder(other_schema)
         .with_value(1i64)
         .build()
@@ -311,7 +317,8 @@ fn typed_value_round_trips_nested_logical_and_row_representation() {
         Schema::builder()
             .field("seconds", FieldType::int64())
             .field("micros", FieldType::int64())
-            .build(),
+            .build()
+            .expect("repr schema"),
     );
     let row = Row::builder(Arc::clone(&repr_schema))
         .with_value(100i64)
