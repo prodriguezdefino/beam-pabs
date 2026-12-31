@@ -269,7 +269,7 @@ impl BeamField for NaiveDate {
 /// Returns the shortest suffix of the big-endian two's-complement bytes `bytes` that keeps the
 /// value. Removes redundant leading sign bytes and leaves one sign byte so the sign survives
 /// round trips.
-pub(crate) fn minimal_twos_complement(mut bytes: &[u8]) -> &[u8] {
+pub fn minimal_twos_complement(mut bytes: &[u8]) -> &[u8] {
     while let Some((&first, rest)) = bytes.split_first() {
         let Some(&second) = rest.first() else {
             break;
