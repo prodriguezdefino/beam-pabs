@@ -48,7 +48,10 @@ mod try_map;
 
 #[cfg(feature = "derive")]
 pub use beam_derive::{Outputs, Register};
-pub use combine::{CombineFn, CombineGlobally, CombinePerKey, Compare, Natural, Reversed};
+pub use combine::{
+    ApproximateQuantiles, ApproximateUnique, CombineFn, CombineGlobally, CombinePerKey, Compare,
+    Natural, Reversed,
+};
 pub use composite::expand_as;
 pub use create::Create;
 use dofn::ClosureFn;

@@ -23,13 +23,18 @@ use std::sync::Arc;
 
 use crate::coders::DefaultCoder;
 
+mod approximate_quantiles;
+mod approximate_unique;
 mod compare;
 mod globally;
 mod partial;
 mod per_key;
 pub(crate) mod registered;
+mod registrations;
 mod table;
 
+pub use approximate_quantiles::ApproximateQuantiles;
+pub use approximate_unique::ApproximateUnique;
 pub use compare::{Compare, Natural, Reversed};
 pub use globally::CombineGlobally;
 pub use per_key::CombinePerKey;
