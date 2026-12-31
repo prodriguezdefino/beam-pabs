@@ -17,10 +17,16 @@
  * under the License.
  */
 
-//! Pipeline graph IR, root ordering, validation, and Runner API serialization.
+//! Pipeline representation, graph construction, and Runner API serialization.
+//!
+//! A [`Pipeline`] owns the graph under construction. The values that flow through it are in
+//! [`crate::values`]. The transforms that extend it are in [`crate::transforms`].
+
+use std::sync::{Arc, Mutex};
 
 use crate::options::PipelineOptions;
 
+pub mod builder;
 pub mod constants;
 pub mod environment;
 pub mod error;
@@ -29,13 +35,14 @@ pub mod resources;
 pub mod roots;
 pub mod validation;
 
+pub use builder::InvalidConstruction;
 pub use constants::*;
 pub use environment::DockerEnvironment;
 pub use error::*;
 pub use graph::PipelineInner;
 pub use resources::*;
 
-/// How a pipeline expands cross-language transforms.
+/// How a [`Pipeline`] expands cross-language transforms.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ExpansionMode {
     /// Contact the expansion service and splice the returned subgraph into the pipeline.
@@ -57,4 +64,10 @@ impl ExpansionMode {
             Self::Remote
         }
     }
+}
+
+/// An Apache Beam Pipeline handle with shared thread-safe state.
+#[derive(Clone)]
+pub struct Pipeline {
+    inner: Arc<Mutex<PipelineInner>>,
 }

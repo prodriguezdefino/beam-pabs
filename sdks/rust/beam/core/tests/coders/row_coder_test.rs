@@ -22,9 +22,10 @@ use std::io::ErrorKind;
 use std::sync::Arc;
 
 use beam_core::coders::{
-    BeamIterable, Coder, CoderError, CoderRegistry, Context, DefaultCoder, FieldMapCache, RowCoder,
-    RowElementCoder, VarIntCoder, encoding_order,
+    BeamIterable, Coder, CoderError, CoderRegistry, Context, DefaultCoder, FieldMapCache,
+    LengthPrefixed, RowCoder, RowElementCoder, VarIntCoder, encoding_order, extract_row_schema,
 };
+use beam_core::pipeline::Pipeline;
 use beam_core::schema::{
     Field, FieldType, FieldValue, Row, RowElement, Schema, SchemaOption, TypeInfo, TypedValue,
     URN_DECIMAL, URN_MILLIS_INSTANT,
@@ -327,6 +328,51 @@ fn a_bitmask_shorter_than_the_field_count_leaves_the_rest_non_null() {
     let mut cursor = wire.as_slice();
     RowCoder::skip_row(&schema, &mut cursor).expect("skip short bitmask");
     assert_eq!(cursor, &[0xAA]);
+}
+
+/// `BeamIterable` and `LengthPrefixed` pass the schema to the rows they hold, and register
+/// the coder of the row value with its schema.
+#[test]
+fn row_wrappers_decode_and_register_with_the_row_schema() {
+    let schema = Arc::new(
+        Schema::builder()
+            .field("n", FieldType::int64())
+            .build()
+            .expect("test schema"),
+    );
+    let row = Row::new(Arc::clone(&schema), vec![Some(FieldValue::Int64(7))]).unwrap();
+
+    let with_schema = beam_core::coders::DecodeContext::new().with_schema(&schema);
+    let iterable = BeamIterable::from_vec(vec![row.clone()]);
+    let bytes = iterable.encode().unwrap();
+    assert!(BeamIterable::<Row>::decode(&bytes).is_err());
+    let decoded = BeamIterable::<Row>::decode_in_context(
+        &mut bytes.as_slice(),
+        Context::Nested,
+        &with_schema,
+    )
+    .unwrap();
+    assert_eq!(decoded.into_vec().unwrap(), vec![row.clone()]);
+
+    let prefixed = LengthPrefixed(row.clone());
+    let bytes = prefixed.encode().unwrap();
+    let decoded = LengthPrefixed::<Row>::decode_in_context(
+        &mut bytes.as_slice(),
+        Context::Nested,
+        &with_schema,
+    )
+    .unwrap();
+    assert_eq!(decoded.0, row);
+
+    let p = Pipeline::new();
+    let coders = |id: &str| {
+        let proto = p.to_proto();
+        extract_row_schema(id, &proto.components.unwrap_or_default().coders)
+    };
+    let iterable_id = BeamIterable::from_vec(vec![row]).register_value_coder(&p);
+    assert_eq!(coders(&iterable_id).as_deref(), Some(schema.as_ref()));
+    let prefixed_id = prefixed.register_value_coder(&p);
+    assert_eq!(coders(&prefixed_id).as_deref(), Some(schema.as_ref()));
 }
 
 #[derive(Debug, PartialEq, beam_core::schema::BeamRow)]
