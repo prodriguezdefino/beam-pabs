@@ -108,7 +108,6 @@ pub(crate) fn window_of(header: &WindowedHeader) -> crate::Result<BoundedWindow>
 
 /// Crate-internal input: like [`Windowed<T>`], processed once per window, but the window stays
 /// encoded in the element header and is not decoded.
-#[expect(dead_code, reason = "used by combine and batch transforms")]
 pub(crate) struct PerWindow<T>(pub(crate) T);
 
 impl<T: DefaultCoder> sealed::Sealed for PerWindow<T> {}

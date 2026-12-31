@@ -29,6 +29,7 @@
 use crate::pipeline::ResourceHints;
 use crate::values::{PInput, POutput};
 
+pub(crate) mod combine;
 mod composite;
 pub(crate) mod create;
 pub mod display_data;
@@ -47,6 +48,7 @@ mod try_map;
 
 #[cfg(feature = "derive")]
 pub use beam_derive::{Outputs, Register};
+pub use combine::{CombineFn, CombineGlobally, CombinePerKey, Compare, Natural, Reversed};
 pub use composite::expand_as;
 pub use create::Create;
 use dofn::ClosureFn;

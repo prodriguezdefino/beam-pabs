@@ -19,11 +19,14 @@
 
 //! The link-time registry of function types that `#[derive(Register)]` fills.
 //!
-//! [`ParDo`](crate::transforms::ParDo) finds the type of its function here by [`TypeId`] and
-//! writes the stable id and the serialized fields into the function spec. The worker builds
-//! the function from that spec. A type with no entry stays on the rebuild path.
+//! [`ParDo`](crate::transforms::ParDo) and
+//! [`CombinePerKey`](crate::transforms::CombinePerKey) find the type of their function here
+//! by [`TypeId`] and write the stable id and the serialized fields into the function spec.
+//! The worker builds the function from that spec. A type with no entry stays on the rebuild
+//! path.
 
 use std::any::{Any, TypeId};
+use std::sync::Arc;
 
 use beam_model::pipeline as proto;
 use prost::Message;
@@ -33,8 +36,11 @@ use super::pardo::{DoFn, IntoParDoFn, Stateless};
 use crate::pipeline::Pipeline;
 use crate::pipeline::constants::URN_RUST_DOFN_REGISTERED;
 use crate::transforms::TransformFn;
+use crate::transforms::combine::CombineFn;
+use crate::transforms::combine::registered::{CombineStages, Combining, registered_combine};
 
-/// One registered function type. `#[derive(Register)]` submits it; do not submit it by hand.
+/// One registered function type. `#[derive(Register)]` or [`register!`](crate::register)
+/// submits it; do not submit it by hand.
 pub struct FnRegistration {
     /// Stable id that the worker finds the type by. It is the same on every target.
     pub id: &'static str,
@@ -48,14 +54,43 @@ pub struct FnRegistration {
 
 inventory::collect!(FnRegistration);
 
+/// Registers one concrete instantiation of a generic `DoFn`, `StatefulDoFn`,
+/// `SplittableDoFn` or `CombineFn` type, as `#[derive(Register)]` does for a non-generic
+/// type.
+///
+/// The type must implement `serde::Serialize` and `serde::Deserialize`. The id defaults to
+/// the module path and the type as written; `id = "..."` overrides it. Use it at module
+/// level, once for each instantiation that the pipeline uses.
+#[macro_export]
+macro_rules! register {
+    ($ty:ty $(,)?) => {
+        $crate::register!(
+            $ty,
+            id = ::core::concat!(::core::module_path!(), "::", ::core::stringify!($ty))
+        );
+    };
+    ($ty:ty, id = $id:expr $(,)?) => {
+        $crate::internals::inventory::submit! {
+            $crate::internals::FnRegistration {
+                id: $id,
+                type_id: ::core::any::TypeId::of::<$ty>,
+                encode: $crate::internals::encode_registered::<$ty>,
+                build: $crate::internals::build_registered::<$ty, _>,
+            }
+        }
+    };
+}
+
 /// What the worker builds from a registered function.
 pub enum Registered {
     /// The handler of a `DoFn` or `StatefulDoFn`.
     Handler(TransformFn),
+    /// The stages of a `CombineFn`. The spec of each stage selects one.
+    Combine(Arc<dyn CombineStages>),
 }
 
-/// A function type that `#[derive(Register)]` registers: a [`DoFn`] (`M` = [`Stateless`]) or
-/// a stateful DoFn.
+/// A function type that `#[derive(Register)]` registers: a [`DoFn`] (`M` = [`Stateless`]),
+/// a stateful DoFn or a [`CombineFn`] (`M` = [`Combining`]).
 pub trait RegisteredFn<M>: DeserializeOwned {
     /// Wraps the function in what the worker runs.
     fn into_registered(self) -> Registered;
@@ -64,6 +99,12 @@ pub trait RegisteredFn<M>: DeserializeOwned {
 impl<F: DoFn + DeserializeOwned> RegisteredFn<Stateless> for F {
     fn into_registered(self) -> Registered {
         Registered::Handler(IntoParDoFn::<Stateless>::into_handler(self))
+    }
+}
+
+impl<CF: CombineFn + DeserializeOwned> RegisteredFn<Combining> for CF {
+    fn into_registered(self) -> Registered {
+        Registered::Combine(registered_combine(self))
     }
 }
 
@@ -136,8 +177,12 @@ pub(crate) fn graph_spec<F: 'static>(pipeline: &Pipeline, func: &F) -> Option<pr
 pub fn registered_handler(payload: &[u8]) -> Result<TransformFn, String> {
     let RegisteredSpec { id, fields } = RegisteredSpec::decode(payload)
         .map_err(|e| format!("Failed to decode the registered DoFn payload: {e}"))?;
-    let Registered::Handler(handler) = build(&id, &fields)?;
-    Ok(handler)
+    match build(&id, &fields)? {
+        Registered::Handler(handler) => Ok(handler),
+        Registered::Combine(_) => Err(format!(
+            "'{id}' is registered as a CombineFn, but the spec runs it as a DoFn"
+        )),
+    }
 }
 
 /// Builds what the worker runs for the registered function `id` from its fields.

@@ -43,9 +43,10 @@ pub use crate::time::Instant;
 #[cfg(feature = "derive")]
 pub use crate::transforms::Register;
 pub use crate::transforms::{
-    BagState, Create, DoFn, Failure, Filter, FinishBundleContext, FlatMap, Flatten, GroupByKey,
-    Inspect, Map, MapState, MultimapState, OrderedListState, Outputs, PTransform, ParDo, Partition,
-    ProcessContext, SetState, TryMap, ValueState, Windowed, WithFailures,
+    BagState, CombineFn, CombineGlobally, CombinePerKey, Create, DoFn, Failure, Filter,
+    FinishBundleContext, FlatMap, Flatten, GroupByKey, Inspect, Map, MapState, MultimapState,
+    OrderedListState, Outputs, PTransform, ParDo, Partition, ProcessContext, SetState, TryMap,
+    ValueState, Windowed, WithFailures,
 };
 pub use crate::values::{
     AnySideInput, IntoSideInputs, IsBounded, IterView, MultimapView, PBegin, PCollection,

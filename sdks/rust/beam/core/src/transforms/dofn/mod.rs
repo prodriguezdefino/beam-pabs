@@ -40,6 +40,7 @@ pub use context::{
     BundleWindows, DEFAULT_FINALIZER_EXPIRY, Finalizer, FinishBundleContext, FinishOutput,
     OutputBuilder, ProcessContext,
 };
+pub(crate) use input::PerWindow;
 pub use input::{DoFnInput, Windowed};
 pub use outputs::{Outputs, WithFinalizer};
 pub use pardo::{DoFn, DoFnHandler, IntoParDoFn, ParDo};
