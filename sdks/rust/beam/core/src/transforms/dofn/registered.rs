@@ -60,7 +60,19 @@ inventory::collect!(FnRegistration);
 ///
 /// The type must implement `serde::Serialize` and `serde::Deserialize`. The id defaults to
 /// the module path and the type as written; `id = "..."` overrides it. Use it at module
-/// level, once for each instantiation that the pipeline uses.
+/// level, once for each instantiation that the pipeline uses:
+///
+/// ```
+/// # use beam_core as beam;
+/// use beam::transforms::{Natural, Reversed, Top};
+///
+/// // The top (score, player) pairs, and the lowest ones under an explicit id.
+/// beam::register!(Top<(i64, String), Natural>);
+/// beam::register!(Top<(i64, String), Reversed>, id = "scores::lowest");
+/// ```
+///
+/// The SDK registers its own combine functions for the standard element types, for example
+/// `Sum<i64>` and `Top<String, Natural>`.
 #[macro_export]
 macro_rules! register {
     ($ty:ty $(,)?) => {

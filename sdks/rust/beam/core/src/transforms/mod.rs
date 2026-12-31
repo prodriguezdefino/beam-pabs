@@ -31,6 +31,7 @@ use crate::values::{PInput, POutput};
 
 pub(crate) mod combine;
 mod composite;
+mod count;
 pub(crate) mod create;
 pub mod display_data;
 pub(crate) mod dofn;
@@ -48,8 +49,12 @@ mod try_map;
 
 #[cfg(feature = "derive")]
 pub use beam_derive::{Outputs, Register};
-pub use combine::{CombineFn, CombineGlobally, CombinePerKey, Compare, Natural, Reversed};
+pub use combine::{
+    AnySample, CombineFn, CombineGlobally, CombinePerKey, Compare, Compose, ComposePart, MapOutput,
+    Max, Mean, Min, Natural, Numeric, On, Reversed, Sample, Sum, Top,
+};
 pub use composite::expand_as;
+pub use count::{CountGlobally, CountPerElement};
 pub use create::Create;
 use dofn::ClosureFn;
 pub use dofn::{

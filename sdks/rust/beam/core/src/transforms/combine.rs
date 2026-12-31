@@ -23,17 +23,26 @@ use std::sync::Arc;
 
 use crate::coders::DefaultCoder;
 
+mod builtins;
 mod compare;
+mod compose;
 mod globally;
 mod partial;
 mod per_key;
 pub(crate) mod registered;
+mod registrations;
+mod sample;
 mod table;
+mod top;
 
+pub use builtins::{Max, Mean, Min, Numeric, Sum};
 pub use compare::{Compare, Natural, Reversed};
+pub use compose::{Compose, ComposePart, MapOutput, On};
 pub use globally::CombineGlobally;
 pub use per_key::CombinePerKey;
+pub use sample::{AnySample, Sample};
 use table::AccumulatorTable;
+pub use top::Top;
 
 /// An associative, commutative aggregation over the values of a key.
 ///
@@ -44,9 +53,9 @@ use table::AccumulatorTable;
 ///   of the same accumulators. Bundle boundaries change between runs.
 /// - **Commutativity.** Elements arrive in no specified order.
 ///
-/// Before implementing the trait, check the built-in functions: `Sum`, `Max`, `Min` and
-/// `Mean` for numbers, `Top`, `Sample` and `AnySample` for any type. To compute
-/// several of them in one pass, use `Compose`. This example keeps the longest word, and
+/// Before implementing the trait, check the built-in functions: [`Sum`], [`Max`], [`Min`] and
+/// [`Mean`] for numbers, [`Top`], [`Sample`] and [`AnySample`] for any type. To compute
+/// several of them in one pass, use [`Compose`]. This example keeps the longest word, and
 /// the first in alphabetical order on a tie, so the order of the elements does not change
 /// the result:
 ///
@@ -112,6 +121,26 @@ pub trait CombineFn: Send + Sync + 'static {
 
     /// Converts the fully merged accumulator into the output value for the key.
     fn extract_output(&self, accumulator: Self::Accum) -> crate::Result<Self::Output>;
+
+    /// Combines elements of type `I` by giving `extract(&element)` to this function. Use it
+    /// to aggregate one field of a record, or as a part of [`Compose`].
+    fn on<I, F>(self, extract: F) -> On<Self, I, F>
+    where
+        Self: Sized,
+        F: Fn(&I) -> Self::Input,
+    {
+        On::new(self, extract)
+    }
+
+    /// Converts the output of this function with `map`, for example from a tuple of
+    /// [`Compose`] results to a record.
+    fn map_output<O, F>(self, map: F) -> MapOutput<Self, F>
+    where
+        Self: Sized,
+        F: Fn(Self::Output) -> O,
+    {
+        MapOutput::new(self, map)
+    }
 }
 
 impl<CF: CombineFn> CombineFn for Arc<CF> {
