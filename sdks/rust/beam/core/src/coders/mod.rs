@@ -41,7 +41,7 @@ pub use header::WindowedHeader;
 pub use iterable::*;
 pub use metadata::*;
 pub use pane::*;
-pub use row::*;
+pub use row::{RowCoder, RowElementCoder, RowOps, RowStructCoder, RowVisitor, RowWalk, WireValue};
 pub use runner_framing::*;
 pub use standard::*;
 pub use timer::*;
