@@ -22,5 +22,7 @@
 mod common;
 
 mod combine_fn_test;
+mod combine_table_test;
+mod combining_state_test;
 mod compose_test;
 mod statistics_combine_test;

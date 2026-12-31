@@ -32,6 +32,7 @@ mod per_key;
 pub(crate) mod registered;
 mod registrations;
 mod sample;
+mod state;
 mod table;
 mod top;
 
@@ -41,6 +42,7 @@ pub use compose::{Compose, ComposePart, MapOutput, On};
 pub use globally::CombineGlobally;
 pub use per_key::CombinePerKey;
 pub use sample::{AnySample, Sample};
+pub use state::CombiningState;
 use table::AccumulatorTable;
 pub use top::Top;
 

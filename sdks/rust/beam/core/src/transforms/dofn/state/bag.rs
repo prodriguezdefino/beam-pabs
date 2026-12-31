@@ -168,7 +168,6 @@ impl<V: DefaultCoder> BagState<V> {
     }
 
     /// Returns `true` when this bag state cell holds no elements.
-    #[expect(dead_code, reason = "composite transforms in the next commit use it")]
     pub(crate) fn is_empty(&self) -> crate::Result<bool> {
         Ok(self
             .backend

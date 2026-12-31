@@ -50,8 +50,8 @@ mod try_map;
 #[cfg(feature = "derive")]
 pub use beam_derive::{Outputs, Register, State, Timers};
 pub use combine::{
-    AnySample, CombineFn, CombineGlobally, CombinePerKey, Compare, Compose, ComposePart, MapOutput,
-    Max, Mean, Min, Natural, Numeric, On, Reversed, Sample, Sum, Top,
+    AnySample, CombineFn, CombineGlobally, CombinePerKey, CombiningState, Compare, Compose,
+    ComposePart, MapOutput, Max, Mean, Min, Natural, Numeric, On, Reversed, Sample, Sum, Top,
 };
 pub use composite::expand_as;
 pub use count::{CountGlobally, CountPerElement};
