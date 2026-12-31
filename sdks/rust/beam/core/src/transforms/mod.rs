@@ -29,6 +29,7 @@
 use crate::pipeline::ResourceHints;
 use crate::values::{PInput, POutput};
 
+mod batch_elements;
 mod composite;
 pub(crate) mod create;
 pub mod display_data;
@@ -43,8 +44,13 @@ mod impulse;
 mod inspect;
 mod map;
 mod partition;
+pub(crate) mod reshuffle;
+mod to_rows;
 mod try_map;
+mod with_keys;
+mod write_result;
 
+pub use batch_elements::{BatchElements, ExplodeBatch};
 #[cfg(feature = "derive")]
 pub use beam_derive::{Outputs, Register};
 pub use composite::expand_as;
@@ -67,7 +73,11 @@ pub use impulse::Impulse;
 pub use inspect::Inspect;
 pub use map::Map;
 pub use partition::Partition;
+pub use reshuffle::Reshuffle;
+pub use to_rows::{FromRows, ToRows};
 pub use try_map::TryMap;
+pub use with_keys::WithKeys;
+pub use write_result::WriteResult;
 
 pub(crate) use display_data::DisplayDataBuilder;
 

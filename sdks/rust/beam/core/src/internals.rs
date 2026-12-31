@@ -34,6 +34,23 @@ use crate::pipeline::resources::ResourceHints;
 use crate::pipeline::{Pipeline, URN_PAR_DO};
 use crate::values::{IsBounded, PCollection, POutput};
 
+pub use crate::coders::display::ElementFormatter;
+#[doc(hidden)]
+pub use crate::coders::row::{encoding_order, skip_field_value};
+pub use crate::metrics::context::MetricsContainer;
+pub use crate::metrics::scope::{
+    MetricsScope, TransformMetrics, process_wide_container, with_running_transform,
+};
+pub use crate::metrics::short_ids::ShortIdCache;
+pub use crate::metrics::system::{
+    data_channel_read_index, element_count, finish_bundle_msecs, process_bundle_msecs,
+    sampled_byte_size, start_bundle_msecs, total_msecs, work_completed, work_remaining,
+};
+pub use crate::pipeline::graph::PipelineInner;
+#[doc(hidden)]
+pub use crate::pipeline::graph::collect_input_components;
+#[doc(hidden)]
+pub use crate::schema::logical::minimal_twos_complement;
 pub use crate::transforms::create::create_handler;
 pub use crate::transforms::dofn::context::{
     BundleFinalizerCollector, HandlerContext, PendingFinalizer, ResidualApplication,
@@ -62,7 +79,7 @@ pub use crate::transforms::handler::EncodedElementWriter;
 pub use crate::transforms::handler::{
     BundleHandler, ElementSink, HandlerInstance, TransformFn, TypedElement,
 };
-pub use crate::values::SideInputKind;
+pub use crate::transforms::reshuffle::reshuffle_bucket;
 pub use crate::windowing::transform::{WindowIntoHandler, window_into_handler_key};
 pub use crate::windowing::window_fn::{decode_window_fn, duration_to_proto};
 #[doc(hidden)]
@@ -77,28 +94,9 @@ pub const MAX_MESSAGE_BYTES: usize = i32::MAX as usize;
 /// keep the standard `HashMap` and foldhash stays out of the SDK's semver surface.
 pub(crate) type FastHashMap<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
 
-pub use crate::coders::display::ElementFormatter;
-#[doc(hidden)]
-pub use crate::coders::row::{encoding_order, skip_field_value};
-pub use crate::metrics::context::MetricsContainer;
-pub use crate::metrics::scope::{
-    MetricsScope, TransformMetrics, TransformSelection, process_wide_container,
-    with_running_transform,
-};
-pub use crate::metrics::short_ids::ShortIdCache;
-pub use crate::metrics::system::{
-    data_channel_read_index, element_count, finish_bundle_msecs, process_bundle_msecs,
-    sampled_byte_size, start_bundle_msecs, total_msecs, work_completed, work_remaining,
-};
-pub use crate::pipeline::graph::PipelineInner;
-#[doc(hidden)]
-pub use crate::pipeline::graph::collect_input_components;
-#[doc(hidden)]
-pub use crate::schema::logical::minimal_twos_complement;
-
-/// Adds one primitive `ParDo` to a pipeline's graph and registers its handler. Every `ParDo` in
-/// the SDK, including `ParDo`, goes through this builder. Only the
-/// name, the main input and the handler are required:
+/// Adds one primitive `ParDo` to a pipeline's graph and registers its handler.
+/// Every `ParDo` primitive in the SDK goes through this builder. Only the name from
+/// [`PipelineInternals::primitive_name`], the main input and the handler are required:
 ///
 /// ```
 /// # use beam_core as beam;
@@ -121,9 +119,10 @@ pub use crate::schema::logical::minimal_twos_complement;
 /// # let _ = echoed;
 /// ```
 ///
-/// The handler key is the transform's unique name, which the `ParDoPayload` `do_fn` also
-/// carries. The harness resolves handlers from that payload, so the key survives runners
-/// that rename or fuse transforms.
+/// With [`register`](Self::register), the `ParDoPayload` `do_fn` carries the handler key: the
+/// transform's unique name. The harness resolves handlers from that payload, so the key
+/// survives runners that rename or fuse transforms. With [`register_spec`](Self::register_spec),
+/// the `do_fn` holds all that the worker needs to build the handler.
 #[must_use = "a ParDoRegistration does nothing until `register` is called"]
 pub struct ParDoRegistration<'p> {
     pipeline: &'p Pipeline,
