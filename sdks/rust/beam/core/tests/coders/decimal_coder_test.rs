@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use beam_core::coders::{
     BeamIterable, Coder, CoderError, Context, DecimalCoder, DefaultCoder, LengthPrefixed,
 };
+use proptest::prelude::*;
 use rust_decimal::Decimal;
 
 use super::common::{
@@ -272,4 +273,18 @@ fn decimal_with_a_truncated_nested_frame_fails_fast_on_paged_streams() {
     .unwrap();
     assert_eq!(values, vec![Decimal::new(12345, 2)]);
     assert_eq!(pulls.load(Ordering::Relaxed), 2);
+}
+
+proptest! {
+    #[test]
+    fn a_decimal_round_trips(mantissa in any::<i64>(), scale in 0u32..=28) {
+        let value = Decimal::new(mantissa, scale);
+        for context in [Context::Nested, Context::WholeStream] {
+            let bytes = encode(&value, context);
+            let decoded = DecimalCoder.decode(&mut bytes.as_slice(), context).unwrap();
+            // The scale is part of the value: 1.50 and 1.5 stay different.
+            prop_assert_eq!(decoded, value);
+            prop_assert_eq!(decoded.scale(), value.scale());
+        }
+    }
 }

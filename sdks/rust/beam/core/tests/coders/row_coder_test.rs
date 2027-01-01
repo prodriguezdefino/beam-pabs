@@ -23,11 +23,11 @@ use std::sync::Arc;
 
 use beam_core::coders::{
     BeamIterable, Coder, CoderError, CoderRegistry, Context, DefaultCoder, FieldMapCache, RowCoder,
-    RowElementCoder, encoding_order,
+    RowElementCoder, VarIntCoder, encoding_order,
 };
 use beam_core::schema::{
-    Field, FieldType, FieldValue, Row, RowElement, Schema, SchemaOption, TypedValue, URN_DECIMAL,
-    URN_MILLIS_INSTANT,
+    Field, FieldType, FieldValue, Row, RowElement, Schema, SchemaOption, TypeInfo, TypedValue,
+    URN_DECIMAL, URN_MILLIS_INSTANT,
 };
 
 use super::common::fn_reader;
@@ -327,6 +327,163 @@ fn a_bitmask_shorter_than_the_field_count_leaves_the_rest_non_null() {
     let mut cursor = wire.as_slice();
     RowCoder::skip_row(&schema, &mut cursor).expect("skip short bitmask");
     assert_eq!(cursor, &[0xAA]);
+}
+
+#[derive(Debug, PartialEq, beam_core::schema::BeamRow)]
+#[beam(crate = "beam_core")]
+struct ChunkedRow {
+    items: Vec<i64>,
+    nullable_items: Vec<Option<String>>,
+    tail: i64,
+}
+
+#[derive(Debug, PartialEq, beam_core::schema::BeamRow)]
+#[beam(crate = "beam_core")]
+struct TailOnly {
+    tail: i64,
+}
+
+fn encode_chunked_row(
+    item_chunks: &[&[i64]],
+    nullable_chunks: &[&[Option<&str>]],
+    tail: i64,
+) -> Vec<u8> {
+    let mut wire = vec![0x03, 0x00]; // 3 fields, empty null bitmask.
+
+    wire.extend_from_slice(&(-1i32).to_be_bytes());
+    for chunk in item_chunks {
+        VarIntCoder::encode_varint_to_vec(chunk.len() as i64, &mut wire);
+        for &value in *chunk {
+            VarIntCoder::encode_varint_to_vec(value, &mut wire);
+        }
+    }
+    VarIntCoder::encode_varint_to_vec(0, &mut wire);
+
+    wire.extend_from_slice(&(-1i32).to_be_bytes());
+    for chunk in nullable_chunks {
+        VarIntCoder::encode_varint_to_vec(chunk.len() as i64, &mut wire);
+        for value in *chunk {
+            match value {
+                Some(text) => {
+                    wire.push(1);
+                    VarIntCoder::encode_varint_to_vec(text.len() as i64, &mut wire);
+                    wire.extend_from_slice(text.as_bytes());
+                }
+                None => wire.push(0),
+            }
+        }
+    }
+    VarIntCoder::encode_varint_to_vec(0, &mut wire);
+
+    VarIntCoder::encode_varint_to_vec(tail, &mut wire);
+    wire
+}
+
+#[test]
+fn chunked_iterables_decode_and_skip_in_rows_and_derived_structs() {
+    let nullable_str = FieldType::string().with_nullable(true);
+    let array_schema = Arc::new(
+        Schema::builder()
+            .field("items", FieldType::array(FieldType::int64()))
+            .field("nullable_items", FieldType::array(nullable_str.clone()))
+            .field("tail", FieldType::int64())
+            .build()
+            .expect("array schema"),
+    );
+    let iterable_schema = Arc::new(
+        Schema::builder()
+            .field(
+                "items",
+                FieldType::new(TypeInfo::Iterable(Box::new(FieldType::int64())), false),
+            )
+            .field(
+                "nullable_items",
+                FieldType::new(TypeInfo::Iterable(Box::new(nullable_str)), false),
+            )
+            .field("tail", FieldType::int64())
+            .build()
+            .expect("iterable schema"),
+    );
+
+    let wire = encode_chunked_row(
+        &[&[10, 20], &[30]],
+        &[&[Some("a"), None], &[Some("bc")]],
+        99,
+    );
+    let expected_items = FieldValue::Array(vec![
+        Some(FieldValue::Int64(10)),
+        Some(FieldValue::Int64(20)),
+        Some(FieldValue::Int64(30)),
+    ]);
+    let expected_nullable = FieldValue::Array(vec![
+        Some(FieldValue::String("a".to_string())),
+        None,
+        Some(FieldValue::String("bc".to_string())),
+    ]);
+
+    for schema in [&array_schema, &iterable_schema] {
+        let mut cursor = wire.as_slice();
+        let row = RowCoder::decode_row(schema, &mut cursor).expect("chunked row decodes");
+        assert!(cursor.is_empty());
+        assert_eq!(
+            row.get_value("items").unwrap().as_ref(),
+            Some(&expected_items)
+        );
+        assert_eq!(
+            row.get_value("nullable_items").unwrap().as_ref(),
+            Some(&expected_nullable)
+        );
+        assert_eq!(row.get_i64("tail").unwrap(), Some(99));
+
+        let mut with_sentinel = wire.clone();
+        with_sentinel.push(0xEE);
+        let mut skip_cursor = with_sentinel.as_slice();
+        RowCoder::skip_row(schema, &mut skip_cursor).expect("chunked row skips");
+        assert_eq!(skip_cursor, &[0xEE]);
+    }
+
+    let mut cursor = wire.as_slice();
+    let decoded = ChunkedRow::decode_element(&mut cursor).expect("derived struct decodes");
+    assert!(cursor.is_empty());
+    assert_eq!(
+        decoded,
+        ChunkedRow {
+            items: vec![10, 20, 30],
+            nullable_items: vec![Some("a".to_string()), None, Some("bc".to_string())],
+            tail: 99,
+        }
+    );
+
+    let mut cache = FieldMapCache::new();
+    let mapped: TailOnly = cache
+        .decode(&wire, Some(&array_schema), None)
+        .expect("mapped decode skips chunked arrays");
+    assert_eq!(mapped, TailOnly { tail: 99 });
+
+    // Empty chunked iterables (-1 followed immediately by 0) decode and skip cleanly.
+    let empty_wire = encode_chunked_row(&[], &[], 7);
+    let empty_row =
+        RowCoder::decode_row(&array_schema, &mut empty_wire.as_slice()).expect("empty chunked row");
+    assert_eq!(
+        empty_row.get_value("items").unwrap().as_ref(),
+        Some(&FieldValue::Array(Vec::new()))
+    );
+    assert_eq!(
+        empty_row.get_value("nullable_items").unwrap().as_ref(),
+        Some(&FieldValue::Array(Vec::new()))
+    );
+    assert_eq!(empty_row.get_i64("tail").unwrap(), Some(7));
+    assert_eq!(
+        ChunkedRow::decode(&empty_wire).expect("empty chunked struct"),
+        ChunkedRow {
+            items: Vec::new(),
+            nullable_items: Vec::new(),
+            tail: 7,
+        }
+    );
+    let mut skip_empty = empty_wire.as_slice();
+    RowCoder::skip_row(&array_schema, &mut skip_empty).expect("empty chunked skips");
+    assert!(skip_empty.is_empty());
 }
 
 #[test]
