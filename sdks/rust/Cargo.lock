@@ -138,6 +138,7 @@ dependencies = [
  "apache-beam-io-json",
  "apache-beam-io-managed",
  "apache-beam-io-parquet",
+ "apache-beam-io-tfrecord",
  "apache-beam-model",
  "apache-beam-runner-dataflow",
  "apache-beam-runner-portable",
@@ -399,6 +400,20 @@ dependencies = [
  "chrono",
  "parquet",
  "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "apache-beam-io-tfrecord"
+version = "2.80.0-SNAPSHOT"
+dependencies = [
+ "apache-beam-core",
+ "apache-beam-io-file",
+ "apache-beam-test-utils",
+ "apache-beam-testing",
+ "crc32c",
+ "prost",
+ "tempfile",
  "tokio",
 ]
 
