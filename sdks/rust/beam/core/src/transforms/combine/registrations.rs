@@ -26,7 +26,10 @@
 
 use rust_decimal::Decimal;
 
-use super::{AnySample, Max, Mean, Min, Natural, Reversed, Sample, Sum, Top};
+use super::{
+    AnySample, ApproximateQuantiles, ApproximateUnique, Max, Mean, Min, Natural, Reversed, Sample,
+    Sum, Top,
+};
 
 /// Registers each combine function for each element type, with the id
 /// `beam::transforms::<Function><<type>>`.
@@ -74,7 +77,7 @@ macro_rules! register_ordered {
 register_each!(Sum, Max, Min, Mean => [i32, i64, f64, Decimal]);
 
 // Any element type with a standard coder.
-register_each!(Sample, AnySample => [i32, i64, f64, bool, String, Vec<u8>, Decimal]);
+register_each!(Sample, AnySample, ApproximateUnique => [i32, i64, f64, bool, String, Vec<u8>, Decimal]);
 
 // `Natural` and `Reversed` need `Ord`, so `f64` has no named ordering.
-register_ordered!(Top => [i32, i64, bool, String, Vec<u8>, Decimal]);
+register_ordered!(Top, ApproximateQuantiles => [i32, i64, bool, String, Vec<u8>, Decimal]);

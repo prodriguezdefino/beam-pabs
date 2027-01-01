@@ -23,6 +23,8 @@ use std::sync::Arc;
 
 use crate::coders::DefaultCoder;
 
+mod approximate_quantiles;
+mod approximate_unique;
 mod builtins;
 mod compare;
 mod compose;
@@ -36,6 +38,8 @@ mod state;
 mod table;
 mod top;
 
+pub use approximate_quantiles::ApproximateQuantiles;
+pub use approximate_unique::ApproximateUnique;
 pub use builtins::{Max, Mean, Min, Numeric, Sum};
 pub use compare::{Compare, Natural, Reversed};
 pub use compose::{Compose, ComposePart, MapOutput, On};

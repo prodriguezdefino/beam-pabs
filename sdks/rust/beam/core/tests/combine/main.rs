@@ -17,12 +17,14 @@
  * under the License.
  */
 
-//! CombineFn, CombineGlobally, CombinePerKey, and built-in combiner tests.
+//! CombineFn, CombineGlobally, CombinePerKey, CombiningState, and built-in combiner tests.
 
 mod common;
 
+mod approximate_combine_test;
 mod combine_fn_test;
 mod combine_table_test;
 mod combining_state_test;
 mod compose_test;
+mod registered_combine_test;
 mod statistics_combine_test;
