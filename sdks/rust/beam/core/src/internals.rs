@@ -34,7 +34,23 @@ use crate::pipeline::resources::ResourceHints;
 use crate::pipeline::{Pipeline, URN_PAR_DO};
 use crate::values::{IsBounded, PCollection, POutput};
 
-pub use crate::metrics::scope::{process_wide_container, with_running_transform};
+pub use crate::coders::display::ElementFormatter;
+#[doc(hidden)]
+pub use crate::coders::row::{encoding_order, skip_field_value};
+pub use crate::metrics::context::MetricsContainer;
+pub use crate::metrics::scope::{
+    MetricsScope, TransformMetrics, process_wide_container, with_running_transform,
+};
+pub use crate::metrics::short_ids::ShortIdCache;
+pub use crate::metrics::system::{
+    data_channel_read_index, element_count, finish_bundle_msecs, process_bundle_msecs,
+    sampled_byte_size, start_bundle_msecs, total_msecs, work_completed, work_remaining,
+};
+pub use crate::pipeline::graph::PipelineInner;
+#[doc(hidden)]
+pub use crate::pipeline::graph::collect_input_components;
+#[doc(hidden)]
+pub use crate::schema::logical::minimal_twos_complement;
 pub use crate::transforms::combine::combine_internals::Table as CombineTable;
 pub use crate::transforms::combine::registered::{
     CombineStage, UnknownCombineStage, registered_combine_handler,
@@ -46,8 +62,7 @@ pub use crate::transforms::dofn::context::{
 };
 pub use crate::transforms::dofn::outputs::{Emitter, OutputDeclarer};
 pub use crate::transforms::dofn::sdf::dynamic_split::{
-    DynamicSplitGuard, DynamicSplitHandler, DynamicSplitRegistrar, DynamicSplitResult,
-    SdfDynamicSplitter,
+    DynamicSplitHandler, DynamicSplitRegistrar, DynamicSplitResult, SdfDynamicSplitter,
 };
 pub use crate::transforms::dofn::sdf::handler::SplittableDoFnHandler;
 pub use crate::transforms::dofn::sdf::stages::{
@@ -75,7 +90,7 @@ pub use crate::transforms::handler::EncodedElementWriter;
 pub use crate::transforms::handler::{
     BundleHandler, ElementSink, HandlerInstance, TransformFn, TypedElement,
 };
-pub use crate::values::SideInputKind;
+pub use crate::transforms::reshuffle::reshuffle_bucket;
 pub use crate::windowing::transform::{WindowIntoHandler, window_into_handler_key};
 pub use crate::windowing::window_fn::{decode_window_fn, duration_to_proto};
 #[doc(hidden)]
@@ -89,22 +104,6 @@ pub const MAX_MESSAGE_BYTES: usize = i32::MAX as usize;
 /// A foldhash `HashMap` for tables hashed per element. Crate-private, so public APIs
 /// keep the standard `HashMap` and foldhash stays out of the SDK's semver surface.
 pub(crate) type FastHashMap<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
-
-pub use crate::coders::display::ElementFormatter;
-#[doc(hidden)]
-pub use crate::coders::row::{encoding_order, skip_field_value};
-pub use crate::metrics::context::MetricsContainer;
-pub use crate::metrics::scope::{MetricsScope, TransformMetrics, TransformSelection};
-pub use crate::metrics::short_ids::ShortIdCache;
-pub use crate::metrics::system::{
-    data_channel_read_index, element_count, finish_bundle_msecs, process_bundle_msecs,
-    sampled_byte_size, start_bundle_msecs, total_msecs, work_completed, work_remaining,
-};
-pub use crate::pipeline::graph::PipelineInner;
-#[doc(hidden)]
-pub use crate::pipeline::graph::collect_input_components;
-#[doc(hidden)]
-pub use crate::schema::logical::minimal_twos_complement;
 
 /// Adds one primitive `ParDo` to a pipeline's graph and registers its handler.
 /// Every `ParDo` primitive in the SDK goes through this builder. Only the name from
