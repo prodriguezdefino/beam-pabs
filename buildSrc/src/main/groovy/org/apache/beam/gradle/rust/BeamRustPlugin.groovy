@@ -58,6 +58,9 @@ class BeamRustPlugin implements Plugin<Project> {
     RustDataflowTasks dataflow = RustDataflowTasks.register(config)
     RustValidatesRunnerTasks.register(dataflow)
     RustXlangTasks.register(containers)
+    RustQualityTasks.register(containers)
+    RustProfilingTasks.register(config)
+    RustBenchmarkTasks.register(dataflow)
 
     project.tasks.named('build').configure { Task task -> task.dependsOn('buildWorkspace') }
     project.tasks.named('check').configure { Task task -> task.dependsOn('fmtCheck', 'clippy') }
