@@ -23,11 +23,12 @@ use std::io::{self, ErrorKind};
 use std::sync::Arc;
 
 use super::RowCoder;
-use super::plan::{ResolvedType, resolve_type};
+use super::plan::{ResolvedType, resolve_type, unsupported_nullable_logical};
 use crate::coders::iterable::skip_iterable_io;
 use crate::coders::standard::{
     VarIntCoder, read_bool_byte, read_count_io, read_i32_varint_io, read_presence_io, take_bytes,
 };
+use crate::coders::traits::CoderError;
 use crate::coders::traversal::skip_length_prefixed;
 use crate::schema::{AtomicType, FieldType, Schema, TypeInfo};
 
@@ -62,6 +63,11 @@ fn field_wire_raw(field_type: &FieldType) -> Result<FieldWire<'_>, &str> {
         ResolvedType::Map(k_type, v_type) => FieldWire::Map(k_type, v_type),
         ResolvedType::Row(inner_schema) => FieldWire::Row(inner_schema),
     })
+}
+
+/// Maps `field_type` to the wire primitive that encodes its value.
+pub(crate) fn field_wire(field_type: &FieldType) -> Result<FieldWire<'_>, CoderError> {
+    field_wire_raw(field_type).map_err(unsupported_nullable_logical)
 }
 
 fn unsupported_nullable_logical_io(urn: &str) -> io::Error {

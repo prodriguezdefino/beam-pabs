@@ -176,7 +176,6 @@ pub(crate) struct RawParDoFn<In, Out> {
 
 enum RawExec {
     Spec(proto::FunctionSpec),
-    #[expect(dead_code, reason = "used by combine transforms")]
     Handler(TransformFn),
 }
 
@@ -311,13 +310,11 @@ impl<In: 'static, Out: 'static> ParDo<RawParDoFn<In, Out>, RawStep> {
     }
 
     /// Creates a `ParDo` backed by a raw byte-level `handler` and output coder `coder_id`.
-    #[expect(dead_code, reason = "used by combine transforms")]
     pub(crate) fn from_handler(handler: TransformFn, coder_id: String) -> Self {
         Self::raw(RawExec::Handler(handler), coder_id)
     }
 
     /// Sets the output PCollection's windowing strategy ID instead of inheriting the input's.
-    #[expect(dead_code, reason = "used by combine transforms")]
     pub(crate) fn with_windowing_strategy_id(mut self, windowing_strategy_id: String) -> Self {
         self.func.windowing_strategy_id = Some(windowing_strategy_id);
         self

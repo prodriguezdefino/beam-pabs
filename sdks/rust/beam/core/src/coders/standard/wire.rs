@@ -176,6 +176,11 @@ fn read_bool_wire(input: &mut &[u8]) -> Result<bool, WireError> {
     }
 }
 
+/// Checks a nullable presence byte (`0` = absent, `1` = present) for `io::Error` callers.
+pub(crate) fn parse_presence_io(byte: u8) -> Result<bool, io::Error> {
+    parse_presence_wire(byte).map_err(Into::into)
+}
+
 fn parse_presence_wire(byte: u8) -> Result<bool, WireError> {
     match byte {
         0 => Ok(false),

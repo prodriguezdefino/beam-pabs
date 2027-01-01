@@ -114,9 +114,29 @@ fn wire_len_to_usize<E: IterableError>(raw_len: i64, label: &str) -> Result<usiz
 
 /// Borrowed continuation token and raw inline chunks from a state-backed wire iterable.
 #[derive(Clone, Copy)]
-pub(super) struct WireContinuation<'a> {
+pub(in crate::coders) struct WireContinuation<'a> {
     token: &'a [u8],
     prefix_chunks: &'a [u8],
+}
+
+impl<'a> WireContinuation<'a> {
+    pub(in crate::coders) fn token(&self) -> &'a [u8] {
+        self.token
+    }
+}
+
+/// Wire framing events emitted while walking an iterable.
+pub(in crate::coders) enum IterableEvent<'a> {
+    /// Fixed-length iterable header (`count >= 0`).
+    FixedCount(usize),
+    /// Start of a chunked iterable (`-1` header).
+    ChunkedStart,
+    /// Start of one positive-length chunk (`chunk_len > 0`).
+    Chunk(usize),
+    /// End of a chunked iterable (`0` terminator).
+    ChunkedEnd,
+    /// Continuation token ending a state-backed chunked iterable (`-1` + length + bytes).
+    Continuation(WireContinuation<'a>),
 }
 
 /// Parses one fixed-count, chunked, or state-backed iterable framing and returns any
@@ -126,17 +146,17 @@ fn walk_iterable<'a, A, E: IterableError>(
     input: &mut &'a [u8],
     allow_continuation: bool,
     acc: &mut A,
-    mut on_block_len: impl FnMut(&mut A, usize, usize),
+    mut on_event: impl FnMut(&mut A, IterableEvent<'a>, usize) -> Result<(), E>,
     on_element: impl FnMut(&mut A, &mut &[u8]) -> Result<(), E>,
 ) -> Result<Option<WireContinuation<'a>>, E> {
     let raw_count = read_be_i32(input)?;
     match u32::try_from(raw_count) {
         Ok(count) => {
-            on_block_len(
+            on_event(
                 acc,
-                usize::try_from(count).unwrap_or(usize::MAX),
+                IterableEvent::FixedCount(usize::try_from(count).unwrap_or(usize::MAX)),
                 input.len(),
-            );
+            )?;
             let mut empty_elements = 0usize;
             walk_elements(
                 input,
@@ -148,7 +168,7 @@ fn walk_iterable<'a, A, E: IterableError>(
             Ok(None)
         }
         Err(_) if raw_count == -1 => {
-            walk_chunked_iterable(input, allow_continuation, acc, on_block_len, on_element)
+            walk_chunked_iterable(input, allow_continuation, acc, on_event, on_element)
         }
         Err(_) => Err(E::format(format!("Invalid iterable count: {raw_count}"))),
     }
@@ -159,15 +179,19 @@ fn walk_chunked_iterable<'a, A, E: IterableError>(
     input: &mut &'a [u8],
     allow_continuation: bool,
     acc: &mut A,
-    mut on_block_len: impl FnMut(&mut A, usize, usize),
+    mut on_event: impl FnMut(&mut A, IterableEvent<'a>, usize) -> Result<(), E>,
     mut on_element: impl FnMut(&mut A, &mut &[u8]) -> Result<(), E>,
 ) -> Result<Option<WireContinuation<'a>>, E> {
     let mut empty_elements = 0usize;
+    on_event(acc, IterableEvent::ChunkedStart, input.len())?;
     let chunks_start = *input;
     loop {
         let before_header = *input;
         match VarIntCoder::decode_varint(input)? {
-            0 => return Ok(None),
+            0 => {
+                on_event(acc, IterableEvent::ChunkedEnd, input.len())?;
+                return Ok(None);
+            }
             -1 => {
                 if !allow_continuation {
                     return Err(E::format_static(
@@ -178,18 +202,20 @@ fn walk_chunked_iterable<'a, A, E: IterableError>(
                 let token_len = wire_len_to_usize::<E>(raw_len, "continuation token length")?;
                 let token = take_bytes(input, token_len)?;
                 let prefix_len = chunks_start.len().saturating_sub(before_header.len());
-                return Ok(Some(WireContinuation {
+                let continuation = WireContinuation {
                     token,
                     prefix_chunks: &chunks_start[..prefix_len],
-                }));
+                };
+                on_event(acc, IterableEvent::Continuation(continuation), input.len())?;
+                return Ok(Some(continuation));
             }
             n => match u64::try_from(n) {
                 Ok(chunk_len) => {
-                    on_block_len(
+                    on_event(
                         acc,
-                        usize::try_from(chunk_len).unwrap_or(usize::MAX),
+                        IterableEvent::Chunk(usize::try_from(chunk_len).unwrap_or(usize::MAX)),
                         input.len(),
-                    );
+                    )?;
                     walk_elements(input, chunk_len, &mut empty_elements, acc, &mut on_element)?;
                 }
                 Err(_) => return Err(E::format(format!("Invalid iterable chunk header: {n}"))),
@@ -198,13 +224,36 @@ fn walk_chunked_iterable<'a, A, E: IterableError>(
     }
 }
 
+/// Walks one wire iterable for callers that report `io::Error`, preserving exact format messages
+/// as `InvalidData` and enforcing the `MAX_EMPTY_ELEMENTS` guard.
+pub(in crate::coders) fn walk_iterable_io<'a, A>(
+    input: &mut &'a [u8],
+    acc: &mut A,
+    mut on_event: impl FnMut(&mut A, IterableEvent<'a>) -> io::Result<()>,
+    mut on_element: impl FnMut(&mut A, &mut &[u8]) -> io::Result<()>,
+) -> io::Result<Option<WireContinuation<'a>>> {
+    walk_iterable(
+        input,
+        true,
+        acc,
+        |acc, event, _| on_event(acc, event),
+        |acc, i| on_element(acc, i),
+    )
+}
+
 /// Skips one wire iterable (fixed count, chunked, or state-backed with a token) without
 /// allocating elements or opening a state stream.
 pub(in crate::coders) fn skip_iterable(
     input: &mut &[u8],
     skip_element: impl Fn(&mut &[u8]) -> Result<(), CoderError>,
 ) -> Result<(), CoderError> {
-    walk_iterable(input, true, &mut (), |(), _, _| {}, |(), i| skip_element(i))?;
+    walk_iterable(
+        input,
+        true,
+        &mut (),
+        |(), _, _| Ok(()),
+        |(), i| skip_element(i),
+    )?;
     Ok(())
 }
 
@@ -219,7 +268,7 @@ pub(in crate::coders) fn skip_iterable_io(
         input,
         allow_continuation,
         &mut (),
-        |(), _, _| {},
+        |(), _, _| Ok(()),
         |(), i| skip_element(i),
     )?;
     Ok(())
@@ -236,7 +285,12 @@ fn decode_strict_iterable<T, E: IterableError>(
         input,
         false,
         &mut result,
-        |buf, n, remaining| buf.reserve(cautious_reserve_count::<T>(n, remaining)),
+        |buf, event, remaining| {
+            if let IterableEvent::FixedCount(n) | IterableEvent::Chunk(n) = event {
+                buf.reserve(cautious_reserve_count::<T>(n, remaining));
+            }
+            Ok(())
+        },
         |buf, i| {
             buf.push(decode_element(i)?);
             Ok(())
@@ -352,7 +406,12 @@ pub(super) fn read_iterable_prefix<'a, T>(
         &mut prefix,
         // `n` is the upcoming block's count from the wire; cap each reservation to bound
         // hostile counts while keeping `Vec::reserve` geometric growth across chunks.
-        |buf, n, remaining| buf.reserve(cautious_reserve_count::<T>(n, remaining)),
+        |buf, event, remaining| {
+            if let IterableEvent::FixedCount(n) | IterableEvent::Chunk(n) = event {
+                buf.reserve(cautious_reserve_count::<T>(n, remaining));
+            }
+            Ok(())
+        },
         |buf, i| {
             buf.push(decode_element(i)?);
             Ok(())
@@ -371,22 +430,21 @@ fn open_runner_pages(
 }
 
 /// Opens runner state pages for `token`, or fails if no state reader is available.
-fn open_state_pages(
+fn open_state_pages<R>(
     token: &[u8],
     inlined_len: usize,
-    state_reader: Option<&dyn StateStreamReader>,
-) -> Result<PageStream, CoderError> {
+    state_reader: Option<R>,
+    as_reader: impl FnOnce(&R) -> &dyn StateStreamReader,
+) -> Result<(R, PageStream), CoderError> {
     tracing::debug!(
         token_len = token.len(),
         inlined_prefix_len = inlined_len,
         "Received state-backed continuation token from runner"
     );
-    let Some(state_reader) = state_reader else {
-        return Err(CoderError::StateStream(state_backed_iterable_message(
-            inlined_len,
-        )));
-    };
-    open_runner_pages(state_reader, token)
+    let state_reader = state_reader
+        .ok_or_else(|| CoderError::StateStream(state_backed_iterable_message(inlined_len)))?;
+    let page_iter = open_runner_pages(as_reader(&state_reader), token)?;
+    Ok((state_reader, page_iter))
 }
 
 fn open_reopened<T: 'static>(
@@ -408,17 +466,10 @@ pub(super) fn open_beam_iterable_reopenable_suffix<T: 'static>(
     decode_element: impl Fn(&mut &[u8]) -> Result<T, CoderError> + Send + Sync + 'static,
     state_reader: Option<&Arc<dyn StateStreamReader>>,
 ) -> Result<BeamIterable<T>, CoderError> {
-    tracing::debug!(
-        token_len = continuation.token.len(),
-        inlined_prefix_len = prefix.len(),
-        "Received state-backed continuation token from runner"
-    );
-    let Some(state_reader) = state_reader else {
-        return Err(CoderError::StateStream(state_backed_iterable_message(
-            prefix.len(),
-        )));
-    };
-    let page_iter = open_runner_pages(state_reader.as_ref(), continuation.token)?;
+    let (state_reader, page_iter) =
+        open_state_pages(continuation.token, prefix.len(), state_reader, |reader| {
+            reader.as_ref()
+        })?;
     let decode: SharedDecoder<T> = Arc::new(decode_element);
     let pass1_decode = Arc::clone(&decode);
     let mut stream_reader = PageStreamReader::new(page_iter);
@@ -453,7 +504,7 @@ pub fn decode_iterable_with_state<T>(
     let Some(WireContinuation { token, .. }) = continuation else {
         return Ok(result);
     };
-    let page_iter = open_state_pages(token, result.len(), state_reader)?;
+    let (_, page_iter) = open_state_pages(token, result.len(), state_reader, |&reader| reader)?;
     let mut stream_reader = PageStreamReader::new(page_iter);
     while let Some(item) = stream_reader.decode_next(&decode_element) {
         result.push(item?);

@@ -531,6 +531,82 @@ fn chunked_iterables_decode_and_skip_in_rows_and_derived_structs() {
 }
 
 #[test]
+fn a_by_name_decode_skips_writer_rows_arrays_and_maps() {
+    let point = Arc::new(
+        Schema::builder()
+            .field("x", FieldType::int32())
+            .nullable_field("label", FieldType::string())
+            .build()
+            .expect("point schema"),
+    );
+    let writer = Arc::new(
+        Schema::builder()
+            .field("point", FieldType::row(Arc::clone(&point)))
+            .field(
+                "points",
+                FieldType::array(FieldType::row(Arc::clone(&point)).with_nullable(true)),
+            )
+            .field(
+                "scores",
+                FieldType::map(
+                    FieldType::string(),
+                    FieldType::array(FieldType::int64()).with_nullable(true),
+                ),
+            )
+            .nullable_field("absent", FieldType::row(Arc::clone(&point)))
+            .field("tail", FieldType::int64())
+            .build()
+            .expect("writer schema"),
+    );
+    let point_row = |x: i32, label: Option<&str>| {
+        let values = vec![
+            Some(FieldValue::Int32(x)),
+            label.map(|l| FieldValue::String(l.to_string())),
+        ];
+        Some(FieldValue::Row(
+            Row::new(Arc::clone(&point), values).unwrap(),
+        ))
+    };
+    let scores = vec![
+        (
+            FieldValue::String("k".to_string()),
+            Some(FieldValue::Array(vec![
+                Some(FieldValue::Int64(4)),
+                Some(FieldValue::Int64(5)),
+            ])),
+        ),
+        (FieldValue::String("none".to_string()), None),
+    ];
+    let row = Row::new(
+        Arc::clone(&writer),
+        vec![
+            point_row(1, Some("a")),
+            Some(FieldValue::Array(vec![
+                point_row(2, None),
+                None,
+                point_row(3, Some("c")),
+            ])),
+            Some(FieldValue::Map(scores)),
+            None,
+            Some(FieldValue::Int64(99)),
+        ],
+    )
+    .unwrap();
+    let mut wire = Vec::new();
+    RowCoder::encode_row(&row, &mut wire).unwrap();
+
+    let mut cursor = wire.as_slice();
+    RowCoder::skip_row(&writer, &mut cursor).expect("row skips");
+    assert!(cursor.is_empty());
+
+    let mut cache = FieldMapCache::new();
+    let mapped: TailOnly = cache
+        .decode(&wire, Some(&writer), None)
+        .expect("mapped decode skips the nested fields");
+    assert_eq!(mapped, TailOnly { tail: 99 });
+}
+
+#[test]
 fn row_element_keeps_bytes_when_trailing_and_decodes_when_nested() {
     let schema = Arc::new(Schema::new(vec![Field::new("name", FieldType::string())]).unwrap());
     let vals = vec![Some(FieldValue::String("a".into()))];
@@ -635,7 +711,7 @@ fn millis_instant_uses_sign_flipped_big_endian_bytes_and_row_coder_eq_checks_sch
                 FieldType::logical(URN_MILLIS_INSTANT, Vec::new(), FieldType::int64()),
             )
             .build()
-            .expect("decimal schema"),
+            .expect("test schema"),
     );
     // Epoch 0 => 0x8000_0000_0000_0000; -1ms => 0x7FFF_FFFF_FFFF_FFFF.
     for (millis, expected) in [
@@ -695,7 +771,7 @@ fn decode_plan_and_skip_reject_malformed_row_wire_bytes_symmetrically() {
                 FieldType::array(FieldType::int32().with_nullable(true)),
             )
             .build()
-            .expect("map schema"),
+            .expect("nullable arr schema"),
     );
     let map_schema = Arc::new(
         Schema::builder()
@@ -829,7 +905,7 @@ fn nullable_map_keys_honor_presence_bytes_and_reject_null_keys_on_decode() {
                 FieldType::map(FieldType::string().with_nullable(true), FieldType::int64()),
             )
             .build()
-            .expect("nullable arr schema"),
+            .expect("map schema"),
     );
     let row = Row::builder(Arc::clone(&schema))
         .with_value(FieldValue::Map(vec![(
@@ -873,7 +949,7 @@ fn encode_rejects_malformed_decimal_bytes() {
                 FieldType::logical(URN_DECIMAL, Vec::new(), FieldType::bytes()),
             )
             .build()
-            .expect("test schema"),
+            .expect("decimal schema"),
     );
     let dec_coder = RowCoder::new(Arc::clone(&dec_schema));
     for bad in [
@@ -1060,4 +1136,24 @@ fn unsupported_schema_options_and_invalid_encoding_positions_are_rejected() {
             row
         );
     }
+}
+
+#[test]
+fn invalid_nullable_array_presence_byte_returns_format_error() {
+    let schema = Arc::new(
+        Schema::builder()
+            .field(
+                "items",
+                FieldType::array(FieldType::int64().with_nullable(true)),
+            )
+            .build()
+            .expect("test schema"),
+    );
+    // Header (1 field, 0 null-bitmap bytes), array count = 1 (BE i32), invalid presence byte 2.
+    let wire = [0x01u8, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02];
+    let err = RowCoder::decode_row(&schema, &mut wire.as_slice()).unwrap_err();
+    assert!(
+        matches!(err, CoderError::Format(ref msg) if msg.contains("Invalid nullable presence byte: 2")),
+        "expected CoderError::Format, got {err:?}"
+    );
 }
