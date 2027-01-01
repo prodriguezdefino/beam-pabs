@@ -100,6 +100,9 @@ pub mod io {
     /// Beam schema and `Row` bridge to JSON: `beam::io::json::JsonReader` and `write_json`.
     #[cfg(feature = "json")]
     pub use beam_io_json as json;
+    /// Beam schema and `Row` bridge to Protocol Buffers: `beam::io::proto::ProtoSchema`.
+    #[cfg(feature = "proto")]
+    pub use beam_io_proto as proto;
     /// TFRecord I/O. The transforms are in `beam::io::tfrecord::tfrecordio`.
     #[cfg(feature = "tfrecord")]
     pub use beam_io_tfrecord as tfrecord;
