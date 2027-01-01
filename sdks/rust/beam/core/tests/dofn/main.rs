@@ -26,5 +26,8 @@ mod finish_bundle_context_test;
 mod registered_dofn_test;
 mod schema_mapping_test;
 mod side_input_test;
+mod timer_builder_test;
+mod timer_test;
+mod timestamp_skew_test;
 mod typed_element_test;
 mod typed_outputs_test;
