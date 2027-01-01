@@ -17,8 +17,9 @@
  * under the License.
  */
 
-//! DoFn/ParDo timer specifications and execution helpers.
+//! DoFn/ParDo state, side inputs, and timers.
 
+pub(crate) mod side_input;
 pub(crate) mod state;
 pub(crate) mod timer;
 
