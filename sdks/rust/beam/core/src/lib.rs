@@ -31,6 +31,7 @@
 //! `apache-beam-fluent` crate adds `pcoll.map(..)`, and the `apache-beam` prelude has both.
 
 pub mod coders;
+pub mod destinations;
 mod error;
 pub mod internals;
 pub mod metrics;
