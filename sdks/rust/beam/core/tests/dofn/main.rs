@@ -20,5 +20,11 @@
 //! DoFn, failure coder, and bundle context tests.
 
 mod batched_dofn_test;
+mod bundle_finalizer_test;
 mod failure_coder_test;
+mod finish_bundle_context_test;
 mod registered_dofn_test;
+mod schema_mapping_test;
+mod side_input_test;
+mod typed_element_test;
+mod typed_outputs_test;

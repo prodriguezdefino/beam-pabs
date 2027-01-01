@@ -23,16 +23,18 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use beam_model::pipeline as proto;
-use prost::Message;
-
+use super::BoundedWindow;
 use super::strategy::{AccumulationMode, ClosingBehavior, OnTimeBehavior, OutputTime};
 use super::trigger::Trigger;
 use super::window_fn::{MergeStatus, WindowFn, decode_window_fn};
+use beam_model::pipeline as proto;
+use prost::Message;
+
 use crate::coders::WindowedHeader;
 use crate::internals::HandlerContext;
 use crate::pipeline::constants::{URN_FLATTEN, URN_WINDOW_FN_SESSION_WINDOWS, URN_WINDOW_INTO};
-use crate::transforms::{BundleHandler, HandlerInstance, PTransform, TransformFn};
+use crate::pipeline::graph::PipelineInner;
+use crate::transforms::{BundleHandler, HandlerInstance, PTransform, TransformFn, TypedElement};
 use crate::values::PCollection;
 
 /// Marker for [`WindowInto::configure`]: keeps the input's window function and updates only
@@ -148,6 +150,7 @@ impl<W> WindowInto<W> {
         self
     }
 
+    /// Applies the trigger and pane overrides set on `self` onto `input`.
     fn apply_strategy_overrides(
         &self,
         input: proto::WindowingStrategy,
@@ -183,6 +186,20 @@ impl<W> WindowInto<W> {
     }
 }
 
+/// Returns the input's windowing strategy, falling back to the pipeline default.
+fn input_windowing_strategy(lock: &PipelineInner, input_ws_id: &str) -> proto::WindowingStrategy {
+    let strategies = &lock.components.windowing_strategies;
+    #[expect(
+        clippy::expect_used,
+        reason = "pipeline registers its default windowing strategy on creation"
+    )]
+    strategies
+        .get(input_ws_id)
+        .or_else(|| strategies.get(&lock.default_windowing_strategy_id))
+        .cloned()
+        .expect("the pipeline registers its default strategy when it is created")
+}
+
 impl<T: 'static> PTransform<PCollection<T>> for WindowInto<KeepWindows> {
     type Output = PCollection<T>;
 
@@ -192,16 +209,7 @@ impl<T: 'static> PTransform<PCollection<T>> for WindowInto<KeepWindows> {
         let input_ws_id = input.windowing_strategy_id();
         let ws_id = {
             let mut lock = pipeline.lock();
-            let strategies = &lock.components.windowing_strategies;
-            #[expect(
-                clippy::expect_used,
-                reason = "pipeline registers its default windowing strategy on creation"
-            )]
-            let input_strategy = strategies
-                .get(&input_ws_id)
-                .or_else(|| strategies.get(&lock.default_windowing_strategy_id))
-                .cloned()
-                .expect("the pipeline registers its default strategy when it is created");
+            let input_strategy = input_windowing_strategy(&lock, &input_ws_id);
             let strategy = self.apply_strategy_overrides(input_strategy);
             lock.register_windowing_strategy(strategy)
         };
@@ -245,16 +253,7 @@ impl<T: 'static, W: WindowFn + Clone> PTransform<PCollection<T>> for WindowInto<
         let input_ws_id = input.windowing_strategy_id();
         let ws_id = {
             let mut lock = pipeline.lock();
-            let strategies = &lock.components.windowing_strategies;
-            #[expect(
-                clippy::expect_used,
-                reason = "pipeline registers its default windowing strategy on creation"
-            )]
-            let input_strategy = strategies
-                .get(&input_ws_id)
-                .or_else(|| strategies.get(&lock.default_windowing_strategy_id))
-                .cloned()
-                .expect("the pipeline registers its default strategy when it is created");
+            let input_strategy = input_windowing_strategy(&lock, &input_ws_id);
             let strategy = self.output_strategy(
                 input_strategy,
                 &window_coder_id,
@@ -314,11 +313,29 @@ pub fn window_into_handler_key(window_fn: &proto::FunctionSpec) -> String {
 #[derive(Clone)]
 pub struct WindowIntoHandler {
     window_fn: Arc<dyn WindowFn>,
+    windows: Vec<BoundedWindow>,
+    /// Reused buffer for encoding multi-window elements given by value.
+    encoded: Vec<u8>,
 }
 
 impl WindowIntoHandler {
     pub fn new(window_fn: Arc<dyn WindowFn>) -> Self {
-        Self { window_fn }
+        Self {
+            window_fn,
+            windows: Vec::new(),
+            encoded: Vec::new(),
+        }
+    }
+
+    fn assign_header(&mut self, ctx: &HandlerContext<'_>) -> Result<WindowedHeader, String> {
+        self.windows.clear();
+        self.window_fn.assign_windows_into(
+            crate::Instant::from_millis(ctx.timestamp()),
+            &mut self.windows,
+        );
+        ctx.header
+            .with_windows(&self.windows)
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -328,22 +345,24 @@ impl BundleHandler for WindowIntoHandler {
     }
 
     fn process(&mut self, element: &[u8], ctx: &mut HandlerContext<'_>) -> Result<(), String> {
-        let timestamp = ctx.timestamp();
-        let mut assigned = Vec::new();
-        self.window_fn
-            .assign_windows_into(crate::Instant::from_millis(timestamp), &mut assigned);
-        let new_windows: Vec<Vec<u8>> = assigned
-            .iter()
-            .map(|w| {
-                let mut buf = Vec::new();
-                w.encode(&mut buf)
-                    .map_err(|e| format!("Failed to encode window: {e}"))?;
-                Ok(buf)
-            })
-            .collect::<Result<_, String>>()?;
-        let new_header =
-            WindowedHeader::with_metadata(timestamp, &new_windows, ctx.pane(), &ctx.metadata());
+        let new_header = self.assign_header(ctx)?;
         (0..ctx.header.window_count().max(1))
-            .try_for_each(|_| ctx.sink.push_windowed(&new_header, element.to_vec()))
+            .try_for_each(|_| ctx.sink.push_windowed_bytes(&new_header, element))
+    }
+
+    /// Forwards a single-window element by value. A multi-window element encodes once into a
+    /// reused buffer and emits one copy per incoming window.
+    fn process_value(
+        &mut self,
+        element: TypedElement<'_>,
+        ctx: &mut HandlerContext<'_>,
+    ) -> Result<(), String> {
+        let new_header = self.assign_header(ctx)?;
+        let copies = ctx.header.window_count().max(1);
+        if copies == 1 {
+            return ctx.sink.push_value(None, Some(&new_header), element);
+        }
+        element.encode_into(&mut self.encoded)?;
+        (0..copies).try_for_each(|_| ctx.sink.push_windowed_bytes(&new_header, &self.encoded))
     }
 }
