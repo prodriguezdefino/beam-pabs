@@ -33,13 +33,39 @@ use beam_core::coders::{
     URN_DOUBLE, URN_GLOBAL_WINDOW, URN_INTERVAL_WINDOW, URN_ITERABLE, URN_KV, URN_LENGTH_PREFIX,
     URN_NULLABLE, URN_PARAM_WINDOWED_VALUE, URN_ROW, URN_STATE_BACKED_ITERABLE, URN_STRING_UTF8,
     URN_TIMER, URN_VARINT, URN_WINDOWED_VALUE, ValueKind, VarIntCoder, WindowedValue,
-    WindowedValueCoder, extract_row_schema, kv_key_coder_id, skip_coder_value, skip_pane_info,
+    WindowedValueCoder, extract_row_schema, kv_key_coder_id, skip_pane_info, skips_exactly,
 };
 use beam_core::schema::{Field, FieldType, FieldValue, Row, Schema, TypeInfo, URN_MILLIS_INSTANT};
 use beam_core::windowing::GlobalWindow;
 use beam_model::pipeline::Coder as ProtoCoder;
 
 use super::common::{SENTINEL, base_proto_coders, length_prefixed, proto_coder, varints};
+
+/// Skips with [`beam_core::coders::skip_coder_value`] and with a compiled [`SkipPlan`], and checks
+/// that both end at the same position with the same result.
+fn skip_coder_value(
+    cursor: &mut &[u8],
+    coder_id: &str,
+    coders: &HashMap<String, ProtoCoder>,
+    nested: bool,
+) -> Result<(), std::io::Error> {
+    let mut planned = *cursor;
+    let plan_result = beam_core::coders::SkipPlan::new(coder_id, coders).skip(&mut planned, nested);
+    let result = beam_core::coders::skip_coder_value(cursor, coder_id, coders, nested);
+    match (&result, &plan_result) {
+        (Ok(()), Ok(())) => assert_eq!(cursor.len(), planned.len(), "{coder_id}"),
+        (Err(a), Err(b)) => {
+            assert_eq!(a.kind(), b.kind(), "{coder_id}: {a} vs {b}");
+            if !(a.to_string().contains("empty skip steps")
+                && b.to_string().contains("empty skip steps"))
+            {
+                assert_eq!(a.to_string(), b.to_string(), "{coder_id}");
+            }
+        }
+        _ => panic!("{coder_id}: skip_coder_value {result:?}, SkipPlan {plan_result:?}"),
+    }
+    result
+}
 
 type CoderSpec<'a> = (&'a str, &'a str, &'a [&'a str]);
 
@@ -1002,4 +1028,134 @@ fn skip_row_rejects_a_wrong_field_count_and_a_negative_element_count() {
     let err = RowCoder::skip_row(&tags, &mut &truncated_chunked.as_slice()[..])
         .expect_err("a chunked iterable needs a terminating chunk header");
     assert_eq!(err.kind(), ErrorKind::UnexpectedEof);
+}
+
+#[test]
+fn extract_row_schema_sees_through_kv_and_iterable() {
+    let schema = Schema::builder()
+        .field("id", FieldType::int64())
+        .nullable_field("name", FieldType::string())
+        .build()
+        .expect("test schema");
+    let mut coders = base_proto_coders();
+    coders.insert(
+        "row".to_string(),
+        proto_coder(URN_ROW, &[], schema.to_proto_bytes()),
+    );
+    coders.insert(
+        "lp_row".to_string(),
+        proto_coder(URN_LENGTH_PREFIX, &["row"], Vec::new()),
+    );
+    coders.insert(
+        "iter_row".to_string(),
+        proto_coder(URN_ITERABLE, &["lp_row"], Vec::new()),
+    );
+    coders.insert(
+        "kv_iter_row".to_string(),
+        proto_coder(URN_KV, &["varint", "iter_row"], Vec::new()),
+    );
+
+    assert_eq!(
+        extract_row_schema("kv_iter_row", &coders).as_deref(),
+        Some(&schema)
+    );
+}
+
+#[test]
+fn extract_row_schema_is_none_for_two_different_row_schemas() {
+    let key = Schema::builder()
+        .field("id", FieldType::int64())
+        .build()
+        .expect("key schema");
+    let value = Schema::builder()
+        .field("name", FieldType::string())
+        .build()
+        .expect("value schema");
+    let mut coders = base_proto_coders();
+    coders.insert(
+        "key".to_string(),
+        proto_coder(URN_ROW, &[], key.to_proto_bytes()),
+    );
+    coders.insert(
+        "value".to_string(),
+        proto_coder(URN_ROW, &[], value.to_proto_bytes()),
+    );
+    coders.insert(
+        "kv".to_string(),
+        proto_coder(URN_KV, &["key", "value"], Vec::new()),
+    );
+    coders.insert(
+        "same".to_string(),
+        proto_coder(URN_KV, &["key", "key"], Vec::new()),
+    );
+
+    assert!(extract_row_schema("kv", &coders).is_none());
+    assert_eq!(extract_row_schema("same", &coders).as_deref(), Some(&key));
+}
+
+#[test]
+fn skips_exactly_holds_only_for_coders_whose_end_the_skip_finds() {
+    let custom = "beam:coder:test:custom:v1";
+    let mut coders = base_proto_coders();
+    coders.extend([
+        ("custom".to_string(), proto_coder(custom, &[], Vec::new())),
+        (
+            "kv".to_string(),
+            proto_coder(URN_KV, &["string", "varint"], Vec::new()),
+        ),
+        (
+            "kv_of_custom".to_string(),
+            proto_coder(URN_KV, &["string", "custom"], Vec::new()),
+        ),
+        (
+            "iterable".to_string(),
+            proto_coder(URN_ITERABLE, &["kv"], Vec::new()),
+        ),
+        (
+            "nullable_custom".to_string(),
+            proto_coder(URN_NULLABLE, &["custom"], Vec::new()),
+        ),
+        (
+            "prefixed_custom".to_string(),
+            proto_coder(URN_LENGTH_PREFIX, &["custom"], Vec::new()),
+        ),
+        (
+            "row".to_string(),
+            proto_coder(URN_ROW, &[], row_schema().to_proto_bytes()),
+        ),
+        (
+            "row_no_schema".to_string(),
+            proto_coder(URN_ROW, &[], Vec::new()),
+        ),
+        // Refers to itself, so only the depth limit ends the check.
+        (
+            "cycle".to_string(),
+            proto_coder(URN_KV, &["string", "cycle"], Vec::new()),
+        ),
+    ]);
+
+    for id in [
+        "varint",
+        "string",
+        "bool",
+        "double",
+        "gwindow",
+        "iwindow",
+        "kv",
+        "iterable",
+        "prefixed_custom",
+        "row",
+    ] {
+        assert!(skips_exactly(id, &coders), "{id}");
+    }
+    for id in [
+        "custom",
+        "kv_of_custom",
+        "nullable_custom",
+        "row_no_schema",
+        "cycle",
+        "missing",
+    ] {
+        assert!(!skips_exactly(id, &coders), "{id}");
+    }
 }

@@ -23,8 +23,9 @@ use std::sync::Arc;
 
 use beam_core::coders::{
     BeamIterable, Coder, CoderError, CoderRegistry, Context, DefaultCoder, FieldMapCache,
-    LengthPrefixed, RowCoder, RowElementCoder, VarIntCoder, encoding_order, extract_row_schema,
+    LengthPrefixed, RowCoder, RowElementCoder, VarIntCoder, extract_row_schema,
 };
+use beam_core::internals::encoding_order;
 use beam_core::pipeline::Pipeline;
 use beam_core::schema::{
     Field, FieldType, FieldValue, Row, RowElement, Schema, SchemaOption, TypeInfo, TypedValue,
@@ -342,16 +343,13 @@ fn row_wrappers_decode_and_register_with_the_row_schema() {
     );
     let row = Row::new(Arc::clone(&schema), vec![Some(FieldValue::Int64(7))]).unwrap();
 
-    let with_schema = beam_core::coders::DecodeContext::new().with_schema(&schema);
+    let schema_cx = beam_core::coders::DecodeContext::new().with_schema(&schema);
     let iterable = BeamIterable::from_vec(vec![row.clone()]);
     let bytes = iterable.encode().unwrap();
     assert!(BeamIterable::<Row>::decode(&bytes).is_err());
-    let decoded = BeamIterable::<Row>::decode_in_context(
-        &mut bytes.as_slice(),
-        Context::Nested,
-        &with_schema,
-    )
-    .unwrap();
+    let decoded =
+        BeamIterable::<Row>::decode_in_context(&mut bytes.as_slice(), Context::Nested, &schema_cx)
+            .unwrap();
     assert_eq!(decoded.into_vec().unwrap(), vec![row.clone()]);
 
     let prefixed = LengthPrefixed(row.clone());
@@ -359,7 +357,7 @@ fn row_wrappers_decode_and_register_with_the_row_schema() {
     let decoded = LengthPrefixed::<Row>::decode_in_context(
         &mut bytes.as_slice(),
         Context::Nested,
-        &with_schema,
+        &schema_cx,
     )
     .unwrap();
     assert_eq!(decoded.0, row);
