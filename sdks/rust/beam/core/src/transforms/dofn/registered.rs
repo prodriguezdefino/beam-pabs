@@ -32,7 +32,8 @@ use beam_model::pipeline as proto;
 use prost::Message;
 use serde::de::DeserializeOwned;
 
-use super::pardo::{DoFn, IntoParDoFn, Stateless};
+use super::pardo::{DoFn, IntoParDoFn, Stateful, Stateless};
+use super::stateful::StatefulDoFn;
 use crate::pipeline::Pipeline;
 use crate::pipeline::constants::URN_RUST_DOFN_REGISTERED;
 use crate::transforms::TransformFn;
@@ -102,7 +103,7 @@ pub enum Registered {
 }
 
 /// A function type that `#[derive(Register)]` registers: a [`DoFn`] (`M` = [`Stateless`]),
-/// a stateful DoFn or a [`CombineFn`] (`M` = [`Combining`]).
+/// a [`StatefulDoFn`] (`M` = [`Stateful`]) or a [`CombineFn`] (`M` = [`Combining`]).
 pub trait RegisteredFn<M>: DeserializeOwned {
     /// Wraps the function in what the worker runs.
     fn into_registered(self) -> Registered;
@@ -111,6 +112,12 @@ pub trait RegisteredFn<M>: DeserializeOwned {
 impl<F: DoFn + DeserializeOwned> RegisteredFn<Stateless> for F {
     fn into_registered(self) -> Registered {
         Registered::Handler(IntoParDoFn::<Stateless>::into_handler(self))
+    }
+}
+
+impl<F: StatefulDoFn + DeserializeOwned> RegisteredFn<Stateful> for F {
+    fn into_registered(self) -> Registered {
+        Registered::Handler(IntoParDoFn::<Stateful>::into_handler(self))
     }
 }
 

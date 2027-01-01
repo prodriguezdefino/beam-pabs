@@ -48,7 +48,7 @@ mod partition;
 mod try_map;
 
 #[cfg(feature = "derive")]
-pub use beam_derive::{Outputs, Register};
+pub use beam_derive::{Outputs, Register, State, Timers};
 pub use combine::{
     AnySample, CombineFn, CombineGlobally, CombinePerKey, Compare, Compose, ComposePart, MapOutput,
     Max, Mean, Min, Natural, Numeric, On, Reversed, Sample, Sum, Top,
@@ -60,9 +60,9 @@ use dofn::ClosureFn;
 pub use dofn::{
     BagState, BatchConverter, BatchedDoFn, BatchedDoFnAdapter, BundleWindows,
     DEFAULT_FINALIZER_EXPIRY, DoFn, DoFnInput, Finalizer, FinishBundleContext, FinishOutput,
-    IntoParDoFn, MapState, MultimapState, OrderedListState, OutputBuilder, Outputs, ParDo,
-    ProcessContext, SetState, StateRowSchemas, ValueState, VecBatchConverter, Windowed,
-    WithFinalizer,
+    IntoParDoFn, MapState, MultimapState, NoTimers, OrderedListState, OutputBuilder, Outputs,
+    ParDo, ProcessContext, SetState, StateIter, StateRowSchemas, StatefulContext, StatefulDoFn,
+    Timer, ValueState, VecBatchConverter, Windowed, WithFinalizer,
 };
 pub use failure::{Failure, FailureCoder, WithFailures};
 pub use filter::Filter;

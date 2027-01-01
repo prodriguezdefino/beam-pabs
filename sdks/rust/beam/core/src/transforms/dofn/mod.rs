@@ -31,6 +31,7 @@ pub(crate) mod pardo;
 pub(crate) mod registered;
 pub(crate) mod side_input;
 pub(crate) mod state;
+pub(crate) mod stateful;
 pub(crate) mod timer;
 
 pub use batch::{BatchConverter, BatchedDoFn, BatchedDoFnAdapter, VecBatchConverter};
@@ -38,7 +39,7 @@ pub(crate) use closure::ClosureFn;
 pub(crate) use context::HandlerContext;
 pub use context::{
     BundleWindows, DEFAULT_FINALIZER_EXPIRY, Finalizer, FinishBundleContext, FinishOutput,
-    OutputBuilder, ProcessContext,
+    OutputBuilder, ProcessContext, StatefulContext, Timer,
 };
 pub(crate) use input::PerWindow;
 pub use input::{DoFnInput, Windowed};
@@ -48,5 +49,7 @@ pub use registered::{
     FnRegistration, Registered, build_registered, encode_registered, registered_handler,
 };
 pub use state::{
-    BagState, MapState, MultimapState, OrderedListState, SetState, StateRowSchemas, ValueState,
+    BagState, MapState, MultimapState, OrderedListState, SetState, StateIter, StateRowSchemas,
+    ValueState,
 };
+pub use stateful::{NoTimers, StateBinding, StateCell, StateCells, StatefulDoFn, TimerFamilies};

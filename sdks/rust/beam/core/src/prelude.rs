@@ -40,15 +40,15 @@ pub use crate::runners::{JobState, PipelineResult};
 pub use crate::schema::BeamEnum;
 pub use crate::schema::{BeamRow, Row, Schema};
 pub use crate::time::Instant;
-#[cfg(feature = "derive")]
-pub use crate::transforms::Register;
 pub use crate::transforms::{
     BagState, CombineFn, CombineGlobally, CombinePerKey, Compose, CountGlobally, CountPerElement,
     Create, DoFn, Failure, Filter, FinishBundleContext, FlatMap, Flatten, GroupByKey, Inspect, Map,
-    MapState, Max, Mean, Min, MultimapState, OrderedListState, Outputs, PTransform, ParDo,
-    Partition, ProcessContext, Sample, SetState, Sum, Top, TryMap, ValueState, Windowed,
-    WithFailures,
+    MapState, Max, Mean, Min, MultimapState, NoTimers, OrderedListState, Outputs, PTransform,
+    ParDo, Partition, ProcessContext, Sample, SetState, StatefulContext, StatefulDoFn, Sum, Top,
+    TryMap, ValueState, Windowed, WithFailures,
 };
+#[cfg(feature = "derive")]
+pub use crate::transforms::{Register, State, Timers};
 pub use crate::values::{
     AnySideInput, IntoSideInputs, IsBounded, IterView, MultimapView, PBegin, PCollection,
     PCollectionList, PDone, SideDict, SideInputs, SideIter, SideMap, SingletonView,

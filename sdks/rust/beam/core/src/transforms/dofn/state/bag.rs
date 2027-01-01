@@ -25,14 +25,13 @@ use std::sync::Arc;
 use beam_model::pipeline as proto;
 
 use super::backend::UserStateBackend;
-use super::{AnyStateSpec, StateId, check_row_schema, state_spec};
-use crate::coders::DefaultCoder;
+use super::{AnyStateSpec, StateId, StateIter, check_row_schema, state_spec};
+use crate::coders::{DecodeContext, DefaultCoder};
 use crate::pipeline::Pipeline;
 use crate::pipeline::constants::URN_USER_STATE_BAG;
 
 /// Specification for a bag user state cell.
 #[derive(Clone, Debug)]
-#[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
 pub(crate) struct BagStateSpec<V> {
     name: String,
     _marker: PhantomData<V>,
@@ -40,7 +39,6 @@ pub(crate) struct BagStateSpec<V> {
 
 impl<V: DefaultCoder> BagStateSpec<V> {
     /// Creates a bag state specification with the given unique state ID.
-    #[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
     pub(crate) fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -116,7 +114,7 @@ impl<V: DefaultCoder> BagState<V> {
         let schema = self.backend.state_schema(&self.state_id);
         bag.iter()
             .map(|bytes| {
-                crate::coders::DecodeContext::from_optional_schema(schema)
+                DecodeContext::from_optional_schema(schema)
                     .decode_bytes::<V>(bytes)
                     .map_err(|e| {
                         crate::Error::from(e).context(format!(
@@ -128,6 +126,27 @@ impl<V: DefaultCoder> BagState<V> {
             .collect()
     }
 
+    /// Streams elements in this bag state cell lazily, page by page.
+    pub fn iter(&self) -> crate::Result<StateIter<'_, V>> {
+        let bytes = self
+            .backend
+            .iter_state(&self.state_id, &self.window, &self.key)?;
+        let schema = self.backend.state_schema(&self.state_id);
+        Ok(StateIter::new(
+            bytes,
+            schema,
+            &self.state_id,
+            "bag state element",
+        ))
+    }
+
+    /// Starts fetching this bag state cell in the background before a later read.
+    pub fn read_later(&self) -> crate::Result {
+        Ok(self
+            .backend
+            .prefetch_state(&self.state_id, &self.window, &self.key)?)
+    }
+
     /// Reads the first element in this bag state cell, or `None` when empty.
     pub(crate) fn read_first(&self) -> crate::Result<Option<V>> {
         let Some(bytes) = self
@@ -137,7 +156,7 @@ impl<V: DefaultCoder> BagState<V> {
             return Ok(None);
         };
         let schema = self.backend.state_schema(&self.state_id);
-        crate::coders::DecodeContext::from_optional_schema(schema)
+        DecodeContext::from_optional_schema(schema)
             .decode_bytes::<V>(&bytes)
             .map(Some)
             .map_err(|e| {
@@ -149,12 +168,12 @@ impl<V: DefaultCoder> BagState<V> {
     }
 
     /// Returns `true` when this bag state cell holds no elements.
-    #[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
+    #[expect(dead_code, reason = "composite transforms in the next commit use it")]
     pub(crate) fn is_empty(&self) -> crate::Result<bool> {
         Ok(self
             .backend
-            .get_state(&self.state_id, &self.window, &self.key)?
-            .is_empty())
+            .get_first_state(&self.state_id, &self.window, &self.key)?
+            .is_none())
     }
 
     /// Appends an element to this bag state cell.

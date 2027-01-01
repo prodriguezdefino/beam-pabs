@@ -51,7 +51,7 @@ use crate::values::PCollection;
 /// each through [`ProcessContext`]. This is the main extension point for user code and I/O
 /// connectors. Implementors work with typed values and read side inputs and timestamps. The
 /// SDK does the encoding, decoding and graph construction. For user state and timers,
-/// implement `StatefulDoFn` instead.
+/// implement [`StatefulDoFn`](crate::transforms::StatefulDoFn) instead.
 ///
 /// Set `type In = Windowed<T>` to receive the window; the function then runs once per window
 /// of a multi-window element. With `type In = T` it runs once per element.
@@ -159,6 +159,10 @@ pub trait DoFn: Clone + Send + Sync + 'static {
 /// Selects how [`ParDo`] runs a [`DoFn`]. The compiler infers it.
 pub struct Stateless;
 
+/// Selects how [`ParDo`] runs a [`StatefulDoFn`](crate::transforms::StatefulDoFn). The
+/// compiler infers it.
+pub struct Stateful;
+
 /// Selects a crate-internal [`ParDo`] backed by a custom wire spec or raw [`BundleHandler`].
 pub(crate) struct RawStep;
 
@@ -182,7 +186,7 @@ pub(crate) mod sealed {
 }
 
 /// A function that [`ParDo`] applies: a [`DoFn`] or a
-/// `StatefulDoFn`. Implement one of those traits; this
+/// [`StatefulDoFn`](crate::transforms::StatefulDoFn). Implement one of those traits; this
 /// trait has no other implementations.
 pub trait IntoParDoFn<M>: sealed::Sealed<M> + Clone + Send + Sync + 'static {
     /// The element type that the function consumes.
@@ -251,7 +255,7 @@ impl<T: DoFn> IntoParDoFn<Stateless> for T {
     }
 }
 
-/// Applies a [`DoFn`] or a `StatefulDoFn` to every
+/// Applies a [`DoFn`] or a [`StatefulDoFn`](crate::transforms::StatefulDoFn) to every
 /// element of a [`PCollection`]. It returns what the [`Outputs`] of the function declare: a
 /// `PCollection<Out>` for a single output.
 pub struct ParDo<F, M = Stateless> {
