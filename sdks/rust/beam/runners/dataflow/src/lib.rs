@@ -67,22 +67,26 @@ pub(crate) mod staging;
 pub(crate) mod test_runner;
 pub(crate) mod translate;
 
+pub use client::ClientError;
+#[doc(hidden)]
 pub use client::{
-    ClientError, DataflowApiClient, HttpDataflowClient, JobMessageItem, JobMetricsResponse,
-    JobResponse, JobState, ListJobMessagesResponse, MessageCursor, MetricStructuredName,
-    MetricUpdateItem, is_successful_state, is_terminal_state,
+    DataflowApiClient, HttpDataflowClient, JobMessageItem, JobMetricsResponse, JobResponse,
+    JobState, ListJobMessagesResponse, MessageCursor, MetricStructuredName, MetricUpdateItem,
 };
+#[doc(hidden)]
 pub use constants::{
-    AUTOSCALING_ALGORITHM_BASIC, AUTOSCALING_ALGORITHM_NONE, DEFAULT_DATAFLOW_ENDPOINT,
-    DEFAULT_DATAFLOW_MAJOR_VERSION, DEFAULT_JOB_POLL_INTERVAL, DEFAULT_RUST_ENVIRONMENT_ID,
-    EXPERIMENT_USE_RUNNER_V2, FNAPI_BATCH, FNAPI_STREAMING, JOB_MESSAGE_ERROR, JOB_STATE_CANCELLED,
-    JOB_STATE_CANCELLING, JOB_STATE_DONE, JOB_STATE_DRAINED, JOB_STATE_DRAINING, JOB_STATE_FAILED,
-    JOB_STATE_PENDING, JOB_STATE_QUEUED, JOB_STATE_RUNNING, JOB_STATE_STOPPED, JOB_STATE_UNKNOWN,
-    JOB_STATE_UPDATED, JOB_TYPE_BATCH, JOB_TYPE_STREAMING, MAX_CONSECUTIVE_JOB_STATUS_ERRORS,
-    MAX_REQUEST_ATTEMPTS, STAGED_MODEL_NAME, STAGED_WORKER_NAME, WORKER_IP_PRIVATE,
-    WORKER_IP_UNSPECIFIED, WORKER_POOL_KIND_HARNESS,
+    AUTOSCALING_ALGORITHM_BASIC, AUTOSCALING_ALGORITHM_NONE, DEFAULT_RUST_ENVIRONMENT_ID,
+    EXPERIMENT_ENABLE_STREAMING_ENGINE_STATE_TAG_ENCODING_V2,
+    EXPERIMENT_STREAMING_ENGINE_STATE_TAG_ENCODING_V2_SUPPORTED, EXPERIMENT_USE_RUNNER_V2,
+    FNAPI_BATCH, FNAPI_STREAMING, JOB_MESSAGE_ERROR, JOB_STATE_CANCELLED, JOB_STATE_DONE,
+    JOB_STATE_DRAINED, JOB_STATE_FAILED, JOB_STATE_PENDING, JOB_STATE_QUEUED, JOB_STATE_RUNNING,
+    JOB_STATE_UNKNOWN, JOB_STATE_UPDATED, JOB_TYPE_BATCH, JOB_TYPE_STREAMING,
+    MAX_CONSECUTIVE_JOB_STATUS_ERRORS, MAX_REQUEST_ATTEMPTS, STAGED_WORKER_NAME, WORKER_IP_PRIVATE,
+    WORKER_IP_UNSPECIFIED,
 };
-pub use options::{AutoscalingAlgorithm, DataflowJobOptions, DataflowOptions};
+#[doc(hidden)]
+pub use options::DataflowJobOptions;
+pub use options::{AutoscalingAlgorithm, DataflowOptions};
 pub use runner::{DataflowRunner, DataflowRunnerError};
 #[doc(hidden)]
 pub use runner::{generate_job_name, job_name_prefix};
@@ -92,8 +96,9 @@ pub use staging::{
     stage_worker_binary,
 };
 pub use test_runner::TestDataflowRunner;
+pub use translate::TranslateError;
+#[doc(hidden)]
 pub use translate::{
     DataflowEnvironment, DataflowJob, SdkOptionsPayload, SdkPipelineOptions, StagedArtifacts,
-    TranslateError, UserAgent, Version, apply_environment_overrides, resolve_sdk_container_image,
-    translate_job,
+    UserAgent, Version, translate_job,
 };
