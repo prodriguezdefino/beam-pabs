@@ -55,6 +55,7 @@ class BeamRustPlugin implements Plugin<Project> {
     RustContainerTasks containers = RustContainerTasks.register(config)
     project.extensions.add(RustContainerTasks, 'rustContainerSupport', containers)
     prism.registerLaunchTasks(config)
+    RustQualityTasks.register(containers)
     RustProfilingTasks.register(config)
 
     project.tasks.named('build').configure { Task task -> task.dependsOn('buildWorkspace') }
