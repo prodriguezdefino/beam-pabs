@@ -19,16 +19,17 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+mod protocol_specs;
+mod state_mock;
 
 mod bag_state_test;
 mod map_state_test;
-mod protocol_specs;
+mod multi_window_timer_test;
 mod side_input_memo_test;
 mod side_input_protocol_test;
 mod state_cache_test;
 mod state_channel_test;
 mod state_get_stats_test;
-mod state_mock;
 mod state_prefetch_test;
 mod state_protocol_test;
 mod user_state_paging_test;

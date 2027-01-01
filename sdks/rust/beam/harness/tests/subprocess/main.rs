@@ -17,5 +17,9 @@
  * under the License.
  */
 
+#[path = "../common/mod.rs"]
+mod common;
 mod element_timeout_test;
+mod finalization_logging_test;
 mod logging_init_test;
+mod worker_logging_test;
