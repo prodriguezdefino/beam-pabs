@@ -19,4 +19,6 @@
 
 //! DoFn, failure coder, and bundle context tests.
 
+mod batched_dofn_test;
 mod failure_coder_test;
+mod registered_dofn_test;

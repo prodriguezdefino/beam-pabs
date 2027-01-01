@@ -34,6 +34,7 @@ use crate::pipeline::resources::ResourceHints;
 use crate::pipeline::{Pipeline, URN_PAR_DO};
 use crate::values::{IsBounded, PCollection, POutput};
 
+pub use crate::transforms::create::create_handler;
 pub use crate::transforms::dofn::context::{
     BundleFinalizerCollector, HandlerContext, PendingFinalizer, ResidualApplication,
     ResidualCollector,

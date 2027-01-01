@@ -28,25 +28,11 @@ use crate::windowing::BoundedWindow;
 ///
 /// ```
 /// # use beam_core as beam;
-/// use beam::prelude::*;
+/// use beam::transforms::{ParDo, Windowed};
 ///
-/// #[derive(Clone)]
-/// struct Tag;
-///
-/// impl DoFn for Tag {
-///     type In = Windowed<String>;
-///     type Out = String;
-///
-///     fn process_element(
-///         &mut self,
-///         Windowed { value, window }: Windowed<String>,
-///         ctx: &mut ProcessContext<'_, String>,
-///     ) -> Result {
-///         ctx.emit(format!("{value} in {window:?}"))
-///     }
-/// }
-///
-/// let tag = ParDo::new(Tag);
+/// let tag = ParDo::from_fn(|Windowed { value, window }: Windowed<String>, ctx| {
+///     ctx.emit(format!("{value} in {window:?}"))
+/// });
 /// # let _ = tag;
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

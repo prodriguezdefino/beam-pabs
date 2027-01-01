@@ -29,24 +29,46 @@
 use crate::pipeline::ResourceHints;
 use crate::values::{PInput, POutput};
 
+mod composite;
+pub(crate) mod create;
 pub mod display_data;
 pub(crate) mod dofn;
 pub(crate) mod failure;
+mod filter;
+mod flat_map;
+mod flatten;
+mod group_by_key;
 pub(crate) mod handler;
 mod impulse;
+mod inspect;
+mod map;
+mod partition;
+mod try_map;
 
 #[cfg(feature = "derive")]
 pub use beam_derive::{Outputs, Register};
+pub use composite::expand_as;
+pub use create::Create;
+use dofn::ClosureFn;
 pub use dofn::sdf;
 pub use dofn::{
-    BagState, BundleWindows, DEFAULT_FINALIZER_EXPIRY, DoFn, DoFnInput, Finalizer,
-    FinishBundleContext, FinishOutput, IntoParDoFn, MapState, MultimapState, OrderedListState,
-    OutputBuilder, Outputs, ParDo, ProcessContext, SetState, StateRowSchemas, ValueState, Windowed,
+    BagState, BatchConverter, BatchedDoFn, BatchedDoFnAdapter, BundleWindows,
+    DEFAULT_FINALIZER_EXPIRY, DoFn, DoFnInput, Finalizer, FinishBundleContext, FinishOutput,
+    IntoParDoFn, MapState, MultimapState, OrderedListState, OutputBuilder, Outputs, ParDo,
+    ProcessContext, SetState, StateRowSchemas, ValueState, VecBatchConverter, Windowed,
     WithFinalizer,
 };
 pub use failure::{Failure, FailureCoder, WithFailures};
+pub use filter::Filter;
+pub use flat_map::FlatMap;
+pub use flatten::Flatten;
+pub use group_by_key::GroupByKey;
 pub(crate) use handler::{BundleHandler, ElementSink, HandlerInstance, TransformFn, TypedElement};
 pub use impulse::Impulse;
+pub use inspect::Inspect;
+pub use map::Map;
+pub use partition::Partition;
+pub use try_map::TryMap;
 
 pub(crate) use display_data::DisplayDataBuilder;
 

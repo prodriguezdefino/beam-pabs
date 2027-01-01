@@ -62,10 +62,9 @@ use crate::values::{IsBounded, PCollection, PCollectionList, POutput};
 ///     }
 /// }
 ///
-/// # fn run(numbers: PCollection<i64>) {
+/// # let p = Pipeline::default();
+/// # let numbers = p.apply("Numbers", Create::new(vec![1i64, 2, 3]));
 /// let ParityPCollections { even, odd } = numbers.apply("Split", ParDo::new(Split));
-/// # let _ = (even, odd);
-/// # }
 /// ```
 pub trait Outputs: Send + Sized + 'static {
     /// What applying the transform returns.
@@ -192,12 +191,10 @@ impl<O: Outputs> Outputs for WithFinalizer<O> {
 }
 
 /// One output of a transform with a number of outputs known only when it is built, such as
-/// `Partition`. The index is the position of the output.
+/// [`Partition`](crate::transforms::Partition). The index is the position of the output.
 #[doc(hidden)]
-#[expect(dead_code, reason = "used by Partition in the basic transforms PR")]
 pub(crate) struct Indexed<T>(pub usize, pub T);
 
-#[expect(dead_code, reason = "used by Indexed in the basic transforms PR")]
 fn format_index(mut n: usize, buf: &mut [u8; 20]) -> &str {
     if n == 0 {
         return "0";
@@ -238,7 +235,6 @@ pub struct OutputDeclarer<'p> {
     transform: &'p str,
     windowing_strategy_id: &'p str,
     is_bounded: IsBounded,
-    #[expect(dead_code, reason = "used by Indexed in the basic transforms PR")]
     count: usize,
     tags: HashMap<String, String>,
 }
