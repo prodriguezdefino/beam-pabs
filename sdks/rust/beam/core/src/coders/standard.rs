@@ -19,6 +19,7 @@
 
 //! Standard primitive Beam coders and the wire helpers that the other coders share.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::io::{self, ErrorKind, Write};
 use std::mem;
@@ -128,6 +129,22 @@ pub fn take_bytes<'a>(input: &mut &'a [u8], len: usize) -> Result<&'a [u8], io::
 pub(crate) fn consumed<'a>(start: &'a [u8], rest: &[u8]) -> &'a [u8] {
     let len = start.len().saturating_sub(rest.len());
     start.get(..len).unwrap_or_default()
+}
+
+thread_local! {
+    static SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` with an empty buffer of this thread, kept between calls so that encoding to
+/// measure or hash a value does not allocate. A nested call gets a new buffer.
+pub(crate) fn with_scratch_buffer<R>(f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
+    SCRATCH.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut buf) => {
+            buf.clear();
+            f(&mut buf)
+        }
+        Err(_) => f(&mut Vec::new()),
+    })
 }
 
 pub(crate) fn read_array<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], io::Error> {

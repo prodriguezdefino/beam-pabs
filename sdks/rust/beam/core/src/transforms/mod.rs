@@ -19,8 +19,8 @@
 
 //! Transforms: the operations that build a pipeline's graph.
 //!
-//! A [`PTransform`] expands a [`PInput`] into a [`POutput`]. The byte-level handlers that a
-//! runner executes are in [`crate::internals`].
+//! A [`PTransform`] expands a [`PInput`] into a [`POutput`]; [`ParDo`] lifts a [`DoFn`]
+//! into one. The byte-level handlers that a runner executes are in [`crate::internals`].
 //!
 //! This crate is `apply`-style: `pcoll.apply("Name", Map::new(f))`. Method syntax
 //! (`.map(..)`) comes from extension traits in `apache-beam-fluent`; `beam::prelude`
@@ -45,17 +45,19 @@ mod map;
 mod partition;
 mod try_map;
 
-#[cfg(feature = "derive")]
-pub use beam_derive::{Outputs, Register};
 pub use composite::expand_as;
 pub use create::Create;
+// The derive macros: `Register` for `DoFn` and `StatefulDoFn` types, `State` for the
+// state cells and `Timers` for the timer families of a `StatefulDoFn`.
+#[cfg(feature = "derive")]
+pub use beam_derive::{Outputs, Register, State, Timers};
 use dofn::ClosureFn;
 pub use dofn::{
     BagState, BatchConverter, BatchedDoFn, BatchedDoFnAdapter, BundleWindows,
     DEFAULT_FINALIZER_EXPIRY, DoFn, DoFnInput, Finalizer, FinishBundleContext, FinishOutput,
-    IntoParDoFn, MapState, MultimapState, OrderedListState, OutputBuilder, Outputs, ParDo,
-    ProcessContext, SetState, StateRowSchemas, ValueState, VecBatchConverter, Windowed,
-    WithFinalizer,
+    IntoParDoFn, MapState, MultimapState, NoTimers, OrderedListState, OutputBuilder, Outputs,
+    ParDo, ProcessContext, SetState, StateIter, StateRowSchemas, StatefulContext, StatefulDoFn,
+    Timer, ValueState, VecBatchConverter, Windowed, WithFinalizer,
 };
 pub use failure::{Failure, FailureCoder, WithFailures};
 pub use filter::Filter;

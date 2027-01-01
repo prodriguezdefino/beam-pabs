@@ -34,7 +34,6 @@ use crate::pipeline::constants::URN_USER_STATE_ORDERED_LIST;
 
 /// Specification for an ordered list user state cell.
 #[derive(Clone, Debug)]
-#[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
 pub(crate) struct OrderedListStateSpec<T> {
     name: String,
     _marker: PhantomData<T>,
@@ -42,7 +41,6 @@ pub(crate) struct OrderedListStateSpec<T> {
 
 impl<T: DefaultCoder> OrderedListStateSpec<T> {
     /// Creates an ordered list state specification with the given unique state ID.
-    #[expect(dead_code, reason = "the DoFn handlers of the next commit use it")]
     pub(crate) fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
