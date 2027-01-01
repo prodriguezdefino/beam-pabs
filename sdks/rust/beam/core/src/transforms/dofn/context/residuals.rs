@@ -52,6 +52,13 @@ impl ResidualCollector {
         guard.push(application);
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.residuals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+
     pub fn drain(&self) -> Vec<ResidualApplication> {
         let mut guard = self
             .residuals

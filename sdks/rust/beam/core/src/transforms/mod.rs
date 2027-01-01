@@ -39,12 +39,14 @@ pub(crate) mod failure;
 mod filter;
 mod flat_map;
 mod flatten;
+mod generate_sequence;
 mod group_by_key;
 pub(crate) mod handler;
 mod impulse;
 mod inspect;
 mod map;
 mod partition;
+mod periodic_impulse;
 mod try_map;
 
 #[cfg(feature = "derive")]
@@ -58,6 +60,7 @@ pub use composite::expand_as;
 pub use count::{CountGlobally, CountPerElement};
 pub use create::Create;
 use dofn::ClosureFn;
+pub use dofn::sdf;
 pub use dofn::{
     BagState, BatchConverter, BatchedDoFn, BatchedDoFnAdapter, BundleWindows,
     DEFAULT_FINALIZER_EXPIRY, DoFn, DoFnInput, Finalizer, FinishBundleContext, FinishOutput,
@@ -69,12 +72,14 @@ pub use failure::{Failure, FailureCoder, WithFailures};
 pub use filter::Filter;
 pub use flat_map::FlatMap;
 pub use flatten::Flatten;
+pub use generate_sequence::GenerateSequence;
 pub use group_by_key::GroupByKey;
 pub(crate) use handler::{BundleHandler, ElementSink, HandlerInstance, TransformFn, TypedElement};
 pub use impulse::Impulse;
 pub use inspect::Inspect;
 pub use map::Map;
 pub use partition::Partition;
+pub use periodic_impulse::PeriodicImpulse;
 pub use try_map::TryMap;
 
 pub(crate) use display_data::DisplayDataBuilder;

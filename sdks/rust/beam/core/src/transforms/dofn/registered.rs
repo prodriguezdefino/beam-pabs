@@ -19,7 +19,8 @@
 
 //! The link-time registry of function types that `#[derive(Register)]` fills.
 //!
-//! [`ParDo`](crate::transforms::ParDo) and
+//! [`ParDo`](crate::transforms::ParDo),
+//! [`SplittableParDo`](crate::transforms::sdf::SplittableParDo) and
 //! [`CombinePerKey`](crate::transforms::CombinePerKey) find the type of their function here
 //! by [`TypeId`] and write the stable id and the serialized fields into the function spec.
 //! The worker builds the function from that spec. A type with no entry stays on the rebuild
@@ -33,6 +34,8 @@ use prost::Message;
 use serde::de::DeserializeOwned;
 
 use super::pardo::{DoFn, IntoParDoFn, Stateful, Stateless};
+use super::sdf::SplittableDoFn;
+use super::sdf::handler::SplittableDoFnHandler;
 use super::stateful::StatefulDoFn;
 use crate::pipeline::Pipeline;
 use crate::pipeline::constants::URN_RUST_DOFN_REGISTERED;
@@ -96,14 +99,18 @@ macro_rules! register {
 
 /// What the worker builds from a registered function.
 pub enum Registered {
-    /// The handler of a `DoFn` or `StatefulDoFn`.
+    /// The handler of a `DoFn`, `StatefulDoFn` or `SplittableDoFn`.
     Handler(TransformFn),
     /// The stages of a `CombineFn`. The spec of each stage selects one.
     Combine(Arc<dyn CombineStages>),
 }
 
+/// Selects how a registered [`SplittableDoFn`] becomes a handler. The compiler infers it.
+pub struct Splittable;
+
 /// A function type that `#[derive(Register)]` registers: a [`DoFn`] (`M` = [`Stateless`]),
-/// a [`StatefulDoFn`] (`M` = [`Stateful`]) or a [`CombineFn`] (`M` = [`Combining`]).
+/// a [`StatefulDoFn`] (`M` = [`Stateful`]), a [`SplittableDoFn`] (`M` = [`Splittable`]) or
+/// a [`CombineFn`] (`M` = [`Combining`]).
 pub trait RegisteredFn<M>: DeserializeOwned {
     /// Wraps the function in what the worker runs.
     fn into_registered(self) -> Registered;
@@ -118,6 +125,12 @@ impl<F: DoFn + DeserializeOwned> RegisteredFn<Stateless> for F {
 impl<F: StatefulDoFn + DeserializeOwned> RegisteredFn<Stateful> for F {
     fn into_registered(self) -> Registered {
         Registered::Handler(IntoParDoFn::<Stateful>::into_handler(self))
+    }
+}
+
+impl<S: SplittableDoFn + DeserializeOwned> RegisteredFn<Splittable> for S {
+    fn into_registered(self) -> Registered {
+        Registered::Handler(Arc::new(SplittableDoFnHandler::new(self)))
     }
 }
 

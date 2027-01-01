@@ -34,6 +34,7 @@ use crate::pipeline::resources::ResourceHints;
 use crate::pipeline::{Pipeline, URN_PAR_DO};
 use crate::values::{IsBounded, PCollection, POutput};
 
+pub use crate::metrics::scope::{process_wide_container, with_running_transform};
 pub use crate::transforms::combine::combine_internals::Table as CombineTable;
 pub use crate::transforms::combine::registered::{
     CombineStage, UnknownCombineStage, registered_combine_handler,
@@ -44,6 +45,15 @@ pub use crate::transforms::dofn::context::{
     ResidualCollector,
 };
 pub use crate::transforms::dofn::outputs::{Emitter, OutputDeclarer};
+pub use crate::transforms::dofn::sdf::dynamic_split::{
+    DynamicSplitGuard, DynamicSplitHandler, DynamicSplitRegistrar, DynamicSplitResult,
+    SdfDynamicSplitter,
+};
+pub use crate::transforms::dofn::sdf::handler::SplittableDoFnHandler;
+pub use crate::transforms::dofn::sdf::stages::{
+    SdfPairWithRestrictionHandler, SdfProcessSizedElementsHandler,
+    SdfTruncateSizedRestrictionsHandler,
+};
 pub use crate::transforms::dofn::side_input::{
     ScopedSideInputReader, SideInputElements, SideInputError, SideInputReader, SingletonBytes,
     extract_side_input_tags, extract_side_inputs,
@@ -84,10 +94,7 @@ pub use crate::coders::display::ElementFormatter;
 #[doc(hidden)]
 pub use crate::coders::row::{encoding_order, skip_field_value};
 pub use crate::metrics::context::MetricsContainer;
-pub use crate::metrics::scope::{
-    MetricsScope, TransformMetrics, TransformSelection, process_wide_container,
-    with_running_transform,
-};
+pub use crate::metrics::scope::{MetricsScope, TransformMetrics, TransformSelection};
 pub use crate::metrics::short_ids::ShortIdCache;
 pub use crate::metrics::system::{
     data_channel_read_index, element_count, finish_bundle_msecs, process_bundle_msecs,
@@ -99,9 +106,9 @@ pub use crate::pipeline::graph::collect_input_components;
 #[doc(hidden)]
 pub use crate::schema::logical::minimal_twos_complement;
 
-/// Adds one primitive `ParDo` to a pipeline's graph and registers its handler. Every `ParDo` in
-/// the SDK, including `ParDo`, goes through this builder. Only the
-/// name, the main input and the handler are required:
+/// Adds one primitive `ParDo` to a pipeline's graph and registers its handler.
+/// Every `ParDo` primitive in the SDK goes through this builder. Only the name from
+/// [`PipelineInternals::primitive_name`], the main input and the handler are required:
 ///
 /// ```
 /// # use beam_core as beam;
@@ -124,9 +131,10 @@ pub use crate::schema::logical::minimal_twos_complement;
 /// # let _ = echoed;
 /// ```
 ///
-/// The handler key is the transform's unique name, which the `ParDoPayload` `do_fn` also
-/// carries. The harness resolves handlers from that payload, so the key survives runners
-/// that rename or fuse transforms.
+/// With [`register`](Self::register), the `ParDoPayload` `do_fn` carries the handler key: the
+/// transform's unique name. The harness resolves handlers from that payload, so the key
+/// survives runners that rename or fuse transforms. With [`register_spec`](Self::register_spec),
+/// the `do_fn` holds all that the worker needs to build the handler.
 #[must_use = "a ParDoRegistration does nothing until `register` is called"]
 pub struct ParDoRegistration<'p> {
     pipeline: &'p Pipeline,
